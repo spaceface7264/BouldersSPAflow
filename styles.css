@@ -1483,12 +1483,6 @@ body.bg-ready::before {
     }
 }
 
-@keyframes spin {
-    100% {
-        transform: rotate(360deg);
-    }
-}
-
 @keyframes electric-spin {
     from {
         transform: rotate(0deg);
@@ -4835,6 +4829,7 @@ html[data-landing-route="LandingFirstClimb"] .category-item[data-category="first
     position: absolute;
     top: 50%;
     right: 24px;
+    margin-top: -8px;
     width: 16px;
     height: 16px;
     border: 2px solid #f0f;
@@ -4843,9 +4838,6 @@ html[data-landing-route="LandingFirstClimb"] .category-item[data-category="first
     animation: spin 1s linear infinite;
 }
 
-@keyframes spin {
-    to { transform: rotate(360deg); }
-}
 .total-price {
     font-size: var(--font-size-lg);
     font-weight: 700;
@@ -5199,17 +5191,14 @@ html[data-landing-route="LandingFirstClimb"] .category-item[data-category="first
     position: absolute;
     top: 50%;
     left: 50%;
-    transform: translate(-50%, -50%);
+    /* Centre with margins, not transform: the shared spin keyframes own transform */
+    margin: -10px 0 0 -10px;
     width: 20px;
     height: 20px;
     border: 2px solid rgba(255, 255, 255, 0.3);
     border-top-color: white;
     border-radius: 50%;
     animation: spin 0.6s linear infinite;
-}
-
-@keyframes spin {
-    to { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
 /* Save Account Button */
@@ -6014,12 +6003,6 @@ body.password-reset-route .global-footer {
     margin-bottom: 16px;
     box-sizing: border-box;
     will-change: transform;
-}
-
-@keyframes spin {
-    to {
-        transform: rotate(360deg);
-    }
 }
 
 /* Mobile adjustments for terms modal */
