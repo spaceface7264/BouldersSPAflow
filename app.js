@@ -636,7 +636,7 @@ const BLACK_WEEK_COFFEE_LABELS = Object.freeze(['blackweekcoffee']);
 const BLACK_WEEK_PUNCH_CAP = 3;
 const BLACK_WEEK_COFFEE_CAP = 5;
 const BLACK_WEEK_START_MS = Date.parse('2026-11-22T23:00:00.000Z'); // Mon 23 Nov 00:00 CET
-const BLACK_WEEK_END_MS = Date.parse('2026-11-29T22:59:59.999Z'); // Sun 29 Nov 23:59:59.999 CET
+const BLACK_WEEK_END_MS = Date.parse('2026-11-30T22:59:59.999Z'); // Mon 30 Nov 23:59:59.999 CET (extended one day)
 
 function getBlackWeekForceOverride() {
   try {
@@ -9566,7 +9566,7 @@ const translations = {
     'main.subtitle.step1.bw': 'Hvor vil du hente dine kort?', 'main.subtitle.step1.bw.secondary': 'Kortene er fysiske og gælder i alle 11 haller. Du henter dem i caféen.',
     'category.campaign': 'Medlemskabskampagne', 'category.campaign.desc': 'Begrænset medlemskampagne, udløber 8. april 2026. Køb tilbuddet inden det udløber. Kan kun bruges af personer der ikke har været medlem i Boulders de seneste 6 måneder.', 'category.campaign.subtitle': 'Start nu og spar stort! Kun 3 måneders binding. Ingen skjulte gebyrer. <a href="#" data-action="open-terms" data-terms-type="terms" onclick="event.preventDefault();">Vilkår og betingelser</a> gælder.', 'category.campaign.endsIn': 'Udløber om', 'category.membership': 'Medlemskab', 'category.membership.subtitle': 'Ubegrænset adgang i alle Boulders + loyalitetsprogram + ekstra medlemsfordele.', 'category.membership.subtitle.limited': 'Løbende abonnement med automatisk betaling.', 'category.15daypass': 'Prøveperiode', 'category.15daypass.subtitle': '15 dages ubegrænset adgang. Klatresko inkluderet.',     'category.punchcard': 'Klippekort', 'category.punchcard.subtitle': 'Fast lav pris pr. indgang. Kan deles med andre.',
     'category.blackweek': 'Black Week', 'category.blackweek.subtitle': 'Klippekort med 13 klip for 10\'eres pris + kaffekort. Køb begge i samme ordre.',
-    'category.blackweek.desc': 'Vælg én klippekorttype (max 3 pr. profil) og tilføj eventuelt kaffekort (max 5 pr. profil). Tilbuddet gælder 23.–29. nov. 2026.',
+    'category.blackweek.desc': 'Vælg én klippekorttype (max 3 pr. profil) og tilføj eventuelt kaffekort (max 5 pr. profil). Tilbuddet gælder 23.–30. nov. 2026.',
     'blackweek.cap.remaining': 'Tilbage: {punch} klippekort, {coffee} kaffekort.',
     'blackweek.cap.exhausted': 'Du har nået Black Week-grænsen for denne profil.',
     'blackweek.cap.punchExhausted': 'Du har nået grænsen for Black Week-klippekort.',
@@ -9957,7 +9957,7 @@ const translations = {
     'faq.blackweek.withdrawal.q': 'Kan jeg fortryde mit køb?',
     'faq.blackweek.withdrawal.a': 'Du har 14 dages fortrydelsesret fra købsdagen, så længe kortet ikke er taget i brug. Skriv til medlem@boulders.dk.',
     'faq.blackweek.period.q': 'Hvor længe gælder Black Week-priserne?',
-    'faq.blackweek.period.a': 'Tilbuddene gælder 23.–29. november. Kortene, du køber, gælder som beskrevet ovenfor — det er kun prisen, der er Black Week.',
+    'faq.blackweek.period.a': 'Tilbuddene gælder 23.–30. november. Kortene, du køber, gælder som beskrevet ovenfor — det er kun prisen, der er Black Week.',
     'faq.productChoice.difference.q': 'Hvad er forskellen mellem medlemskab, 15-dages pas og klippekort?',
     'faq.productChoice.difference.a': 'Medlemskab er et løbende abonnement med ubegrænset adgang. 15-dages kortet giver 15 dages ubegrænset adgang – ideelt til at prøve klatring. Klippekortet giver 10 indgange, er gyldigt i 12 måneder og kan deles med andre.',
     'faq.productChoice.membershipBest.q': 'Hvornår vælger jeg medlemskab?',
@@ -9974,7 +9974,7 @@ const translations = {
     'main.subtitle.step1.bw': 'Where do you want to pick up your cards?', 'main.subtitle.step1.bw.secondary': 'The cards are physical and work in all 11 gyms. You pick them up at the café.',
     'category.campaign': 'Membership Campaign', 'category.campaign.desc': 'Limited membership campaign, expires April 8, 2026. Get the offer before it expires. Can only be used by people who have not been members at Boulders within the last 6 months.', 'category.campaign.subtitle': 'Start now and save big! Only 3 months commitment. No hidden fees. <a href="#" data-action="open-terms" data-terms-type="terms" onclick="event.preventDefault();">Terms and conditions</a> apply.', 'category.campaign.endsIn': 'Ends in', 'category.membership': 'Membership', 'category.membership.subtitle': 'Unlimited access at all Boulders + loyalty program + extra member benefits.', 'category.membership.subtitle.limited': 'Ongoing subscription with automatic payment.', 'category.15daypass': 'Trial Pass', 'category.15daypass.subtitle': '15 days unlimited access. Rental shoes included.', 'category.punchcard': 'Punch Card', 'category.punchcard.subtitle': 'Fixed low price per entry. Can be shared with others.',
     'category.blackweek': 'Black Week', 'category.blackweek.subtitle': 'Punch cards with 13 punches for the price of 10 + coffee cards. Buy both in one order.',
-    'category.blackweek.desc': 'Choose one punch card type (max 3 per profile) and optionally add coffee cards (max 5 per profile). Offer available 23–29 Nov 2026.',
+    'category.blackweek.desc': 'Choose one punch card type (max 3 per profile) and optionally add coffee cards (max 5 per profile). Offer available 23–30 Nov 2026.',
     'blackweek.cap.remaining': 'Remaining: {punch} punch card(s), {coffee} coffee card(s).',
     'blackweek.cap.exhausted': 'You have reached the Black Week limit for this profile.',
     'blackweek.cap.punchExhausted': 'Punch card limit reached for this profile.',
@@ -10367,7 +10367,7 @@ const translations = {
     'faq.blackweek.withdrawal.q': 'Can I cancel my purchase?',
     'faq.blackweek.withdrawal.a': 'You have a 14-day right of withdrawal from the day of purchase, as long as the card has not been used. Email medlem@boulders.dk.',
     'faq.blackweek.period.q': 'How long do the Black Week prices last?',
-    'faq.blackweek.period.a': 'The offers run 23–29 November. The cards you buy are valid as described above — only the price is Black Week.',
+    'faq.blackweek.period.a': 'The offers run 23–30 November. The cards you buy are valid as described above — only the price is Black Week.',
     'faq.productChoice.difference.q': 'What is the difference between membership, 15-Day Trial Pass, and punch card?',
     'faq.productChoice.difference.a': 'Membership is an ongoing subscription with unlimited access. The 15-Day Trial Pass gives you 15 days of unlimited access – ideal for trying out climbing. The punch card gives you typically 10 entries, unless anything else is specified, is valid for 12 months, and can be shared with others.',
     'faq.productChoice.membershipBest.q': 'When should I choose membership?',
