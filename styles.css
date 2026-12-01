@@ -7434,17 +7434,15 @@ body.password-reset-route .global-footer {
 
 
 /* ==========================================================================
-   Info modals (campaign rejection, payment method chooser)
+   Info modals (campaign rejection)
    ========================================================================== */
-#campaignRejectionModal.terms-modal,
-#paymentChoiceModal.terms-modal {
+#campaignRejectionModal.terms-modal {
     background: rgba(0, 0, 0, 0.72);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     animation: fadeIn 0.25s ease-out;
 }
-#campaignRejectionModal .terms-modal-content,
-#paymentChoiceModal .terms-modal-content {
+#campaignRejectionModal .terms-modal-content {
     position: relative;
     background: linear-gradient(180deg, #1f1f1f 0%, #1a1a1a 100%);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -7455,16 +7453,14 @@ body.password-reset-route .global-footer {
         0 12px 24px rgba(0, 0, 0, 0.3);
     animation: fadeInSlide 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
-#campaignRejectionModal .terms-modal-header,
-#paymentChoiceModal .terms-modal-header {
+#campaignRejectionModal .terms-modal-header {
     display: flex;
     align-items: center;
     justify-content: center;
     border-bottom: none;
     padding: 32px 32px 16px;
 }
-#campaignRejectionModal .terms-modal-title,
-#paymentChoiceModal .terms-modal-title {
+#campaignRejectionModal .terms-modal-title {
     text-align: center;
     flex: 1;
     padding-right: 40px;
@@ -7472,14 +7468,12 @@ body.password-reset-route .global-footer {
     letter-spacing: -0.02em;
     color: #fff;
 }
-#campaignRejectionModal .terms-modal-header-actions,
-#paymentChoiceModal .terms-modal-header-actions {
+#campaignRejectionModal .terms-modal-header-actions {
     position: absolute;
     top: 12px;
     right: 12px;
 }
-#campaignRejectionModal .terms-modal-close,
-#paymentChoiceModal .terms-modal-close {
+#campaignRejectionModal .terms-modal-close {
     padding: 6px;
     min-width: 32px;
     min-height: 32px;
@@ -7490,28 +7484,23 @@ body.password-reset-route .global-footer {
     border-radius: 10px;
     transition: color 0.2s ease, background-color 0.2s ease;
 }
-#campaignRejectionModal .terms-modal-close:hover,
-#paymentChoiceModal .terms-modal-close:hover {
+#campaignRejectionModal .terms-modal-close:hover {
     color: var(--color-text-secondary);
     background: rgba(255, 255, 255, 0.08);
 }
-#campaignRejectionModal .terms-modal-close:focus,
-#paymentChoiceModal .terms-modal-close:focus {
+#campaignRejectionModal .terms-modal-close:focus {
     outline: 2px solid #F401F5;
     outline-offset: 2px;
 }
-#campaignRejectionModal .terms-modal-close svg,
-#paymentChoiceModal .terms-modal-close svg {
+#campaignRejectionModal .terms-modal-close svg {
     width: 18px;
     height: 18px;
 }
 
-#campaignRejectionModal .campaign-rejection-content,
-#paymentChoiceModal .campaign-rejection-content {
+#campaignRejectionModal .campaign-rejection-content {
     padding: 0px 32px 32px 32px;
 }
-#campaignRejectionModal .campaign-rejection-message,
-#paymentChoiceModal .campaign-rejection-message {
+#campaignRejectionModal .campaign-rejection-message {
     color: var(--color-text-secondary);
     font-size: var(--font-size-lg);
     margin-bottom: 32px;
@@ -7519,8 +7508,7 @@ body.password-reset-route .global-footer {
     text-align: center;
     letter-spacing: 0.01em;
 }
-#campaignRejectionModal .campaign-rejection-actions,
-#paymentChoiceModal .campaign-rejection-actions {
+#campaignRejectionModal .campaign-rejection-actions {
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -7528,8 +7516,7 @@ body.password-reset-route .global-footer {
     align-items: center;
     width: auto;
 }
-#campaignRejectionModal .campaign-rejection-btn,
-#paymentChoiceModal .campaign-rejection-btn {
+#campaignRejectionModal .campaign-rejection-btn {
     width: auto;
     min-width: 160px;
     padding: 16px 32px;
@@ -7545,118 +7532,227 @@ body.password-reset-route .global-footer {
     align-items: center;
     justify-content: center;
 }
-#campaignRejectionModal .campaign-rejection-btn-primary,
-#paymentChoiceModal .campaign-rejection-btn-primary {
+#campaignRejectionModal .campaign-rejection-btn-primary {
     background: linear-gradient(180deg, #F401F5 0%, #D401D5 100%);
     color: white;
     border: none;
     box-shadow: 0 4px 14px rgba(244, 1, 245, 0.35);
 }
-#campaignRejectionModal .campaign-rejection-btn-primary:hover,
-#paymentChoiceModal .campaign-rejection-btn-primary:hover {
+#campaignRejectionModal .campaign-rejection-btn-primary:hover {
     background: linear-gradient(180deg, #FF1AFF 0%, #E401E5 100%);
     box-shadow: 0 6px 20px rgba(244, 1, 245, 0.45);
     transform: translateY(-2px);
 }
-#campaignRejectionModal .campaign-rejection-btn-primary:active,
-#paymentChoiceModal .campaign-rejection-btn-primary:active {
+#campaignRejectionModal .campaign-rejection-btn-primary:active {
     transform: translateY(0);
     box-shadow: 0 2px 10px rgba(244, 1, 245, 0.3);
 }
-#campaignRejectionModal .campaign-rejection-btn-secondary,
-#paymentChoiceModal .campaign-rejection-btn-secondary {
+#campaignRejectionModal .campaign-rejection-btn-secondary {
     background-color: rgba(255, 255, 255, 0.04);
     color: var(--color-text-secondary);
     border: 1px solid rgba(255, 255, 255, 0.12);
 }
-#campaignRejectionModal .campaign-rejection-btn-secondary:hover,
-#paymentChoiceModal .campaign-rejection-btn-secondary:hover {
+#campaignRejectionModal .campaign-rejection-btn-secondary:hover {
     background-color: rgba(255, 255, 255, 0.08);
     border-color: rgba(255, 255, 255, 0.2);
     transform: translateY(-2px);
 }
-#campaignRejectionModal .campaign-rejection-btn-secondary:active,
-#paymentChoiceModal .campaign-rejection-btn-secondary:active {
+#campaignRejectionModal .campaign-rejection-btn-secondary:active {
     transform: translateY(0);
 }
-#campaignRejectionModal .campaign-rejection-btn:focus,
-#paymentChoiceModal .campaign-rejection-btn:focus {
+#campaignRejectionModal .campaign-rejection-btn:focus {
     outline: 2px solid #F401F5;
     outline-offset: 2px;
 }
-#campaignRejectionModal .campaign-rejection-btn:disabled,
-#paymentChoiceModal .campaign-rejection-btn:disabled {
+#campaignRejectionModal .campaign-rejection-btn:disabled {
     opacity: 0.6;
     cursor: not-allowed;
     transform: none;
 }
 
 @media (min-width: 640px) {
-    #campaignRejectionModal .campaign-rejection-actions,
-    #paymentChoiceModal .campaign-rejection-actions {
+    #campaignRejectionModal .campaign-rejection-actions {
         flex-direction: row;
     }
-    #campaignRejectionModal .campaign-rejection-content,
-    #paymentChoiceModal .campaign-rejection-content {
+    #campaignRejectionModal .campaign-rejection-content {
         padding: 0px 40px 32px 40px;
     }
-    #campaignRejectionModal .campaign-rejection-message,
-    #paymentChoiceModal .campaign-rejection-message {
+    #campaignRejectionModal .campaign-rejection-message {
         font-size: var(--font-size-base);
         margin-bottom: 40px;
     }
-    #campaignRejectionModal .terms-modal-title,
-    #paymentChoiceModal .terms-modal-title {
+    #campaignRejectionModal .terms-modal-title {
         font-size: var(--font-size-md);
     }
-    #campaignRejectionModal .campaign-rejection-btn,
-    #paymentChoiceModal .campaign-rejection-btn {
+    #campaignRejectionModal .campaign-rejection-btn {
         padding: 18px 36px;
     }
 }
 @media (min-width: 1024px) {
-    #campaignRejectionModal .terms-modal-header,
-    #paymentChoiceModal .terms-modal-header {
+    #campaignRejectionModal .terms-modal-header {
         padding: 32px 48px 20px;
     }
-    #campaignRejectionModal .campaign-rejection-content,
-    #paymentChoiceModal .campaign-rejection-content {
+    #campaignRejectionModal .campaign-rejection-content {
         padding: 0px 48px 32px 48px;
     }
-    #campaignRejectionModal .campaign-rejection-actions,
-    #paymentChoiceModal .campaign-rejection-actions {
+    #campaignRejectionModal .campaign-rejection-actions {
         gap: 20px;
     }
-    #campaignRejectionModal .campaign-rejection-message,
-    #paymentChoiceModal .campaign-rejection-message {
+    #campaignRejectionModal .campaign-rejection-message {
         font-size: 15px;
     }
-    #campaignRejectionModal .campaign-rejection-btn,
-    #paymentChoiceModal .campaign-rejection-btn {
+    #campaignRejectionModal .campaign-rejection-btn {
         padding: 18px 40px;
         font-size: var(--font-size-base);
     }
 }
 
 @media (max-width: 639px) {
-    #campaignRejectionModal .terms-modal-header,
-    #paymentChoiceModal .terms-modal-header {
+    #campaignRejectionModal .terms-modal-header {
         padding: 24px 24px 12px;
     }
-    #campaignRejectionModal .campaign-rejection-content,
-    #paymentChoiceModal .campaign-rejection-content {
+    #campaignRejectionModal .campaign-rejection-content {
         padding: 0px 24px 24px 24px;
     }
-    #campaignRejectionModal .campaign-rejection-message,
-    #paymentChoiceModal .campaign-rejection-message {
+    #campaignRejectionModal .campaign-rejection-message {
         font-size: var(--font-size-md);
         margin-bottom: 28px;
     }
-    #campaignRejectionModal .campaign-rejection-btn,
-    #paymentChoiceModal .campaign-rejection-btn {
+    #campaignRejectionModal .campaign-rejection-btn {
         min-width: 140px;
         padding: 14px 24px;
         min-height: 48px;
+    }
+}
+
+/* ==========================================================================
+   Payment method chooser (MobilePay vs card)
+   ========================================================================== */
+#paymentChoiceModal.terms-modal {
+    background: rgba(0, 0, 0, 0.72);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    animation: fadeIn 0.25s ease-out;
+}
+#paymentChoiceModal .payment-choice-content {
+    display: block;
+    width: 100%;
+    max-width: 400px;
+    padding: 28px 24px 24px;
+    background: linear-gradient(180deg, #1f1f1f 0%, #1a1a1a 100%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 16px;
+    box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+        0 24px 48px rgba(0, 0, 0, 0.4),
+        0 12px 24px rgba(0, 0, 0, 0.3);
+    animation: fadeInSlide 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#paymentChoiceModal .payment-choice-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+#paymentChoiceModal .payment-choice-title {
+    margin: 0;
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: #fff;
+}
+#paymentChoiceModal .payment-choice-close {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 6px;
+    background: none;
+    border: none;
+    border-radius: 10px;
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition: color 0.2s ease, background-color 0.2s ease;
+}
+#paymentChoiceModal .payment-choice-close:hover {
+    color: var(--color-text-secondary);
+    background: rgba(255, 255, 255, 0.08);
+}
+#paymentChoiceModal .payment-choice-summary {
+    margin: 0 0 20px;
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+    color: var(--color-text-secondary);
+}
+#paymentChoiceModal .payment-choice-summary:empty {
+    display: none;
+}
+#paymentChoiceModal .payment-choice-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+#paymentChoiceModal .payment-choice-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 54px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 12px;
+    font-size: var(--font-size-base);
+    font-weight: 600;
+    color: #fff;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+#paymentChoiceModal .payment-choice-btn:focus {
+    outline: none;
+}
+#paymentChoiceModal .payment-choice-btn:focus-visible,
+#paymentChoiceModal .payment-choice-close:focus-visible {
+    outline: 2px solid #F401F5;
+    outline-offset: 2px;
+}
+#paymentChoiceModal .payment-choice-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+#paymentChoiceModal .payment-choice-btn-mobilepay {
+    background-color: #5A78FF;
+}
+#paymentChoiceModal .payment-choice-btn-mobilepay:hover {
+    background-color: #4C6AF0;
+}
+#paymentChoiceModal .payment-choice-btn-mobilepay img {
+    display: block;
+    width: 21px;
+    height: auto;
+}
+#paymentChoiceModal .payment-choice-btn-card {
+    background: transparent;
+    border: 1px solid #3d3d3d;
+}
+#paymentChoiceModal .payment-choice-btn-card:hover {
+    background: rgba(255, 255, 255, 0.04);
+    border-color: #555;
+}
+#paymentChoiceModal .payment-choice-secure {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    margin: 16px 0 0;
+    font-size: 12px;
+    color: var(--color-text-muted);
+}
+@media (max-width: 639px) {
+    #paymentChoiceModal.terms-modal {
+        padding: 16px;
     }
 }
 

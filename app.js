@@ -9858,10 +9858,10 @@ const translations = {
     'modal.cartOfferExpired.message': 'Tiden til at gennemføre dit køb er udløbet. Du kan stadig forsøge at betale til den viste pris, eller gå tilbage og vælge et andet medlemskab.',
     'modal.cartOfferExpired.continue': 'Fortsæt til betaling',
     'modal.cartOfferExpired.chooseOther': 'Vælg andet tilbud',
-    'modal.paymentChoice.title': 'Vælg betalingsmetode',
-    'modal.paymentChoice.message': 'Hvordan vil du betale?',
+    'modal.paymentChoice.title': 'Vælg betaling',
     'modal.paymentChoice.card': 'Betal med kort',
     'modal.paymentChoice.mobilepay': 'Betal med MobilePay',
+    'modal.paymentChoice.secure': 'Sikker betaling',
     'confirmation.failed.title': 'Betalingen blev ikke gennemført',
     'faq.title': 'Ofte stillede spørgsmål',
     'faq.gyms.openingHours.q': 'Hvad er åbningstiderne?',
@@ -10271,10 +10271,10 @@ const translations = {
     'modal.cartOfferExpired.message': 'The time to complete your purchase has run out. You can still try to pay at the price shown, or go back and choose another membership.',
     'modal.cartOfferExpired.continue': 'Continue to payment',
     'modal.cartOfferExpired.chooseOther': 'Choose another offer',
-    'modal.paymentChoice.title': 'Choose payment method',
-    'modal.paymentChoice.message': 'How would you like to pay?',
+    'modal.paymentChoice.title': 'Choose payment',
     'modal.paymentChoice.card': 'Pay by card',
     'modal.paymentChoice.mobilepay': 'Pay with MobilePay',
+    'modal.paymentChoice.secure': 'Secure payment',
     'confirmation.failed.title': "Payment couldn't be completed",
     'faq.title': 'Frequently Asked Questions',
     'faq.gyms.openingHours.q': 'What are the opening hours?',
@@ -10545,10 +10545,10 @@ const translations = {
     'modal.campaignRejection.message': 'Dieses Angebot ist für Ihr Konto nicht verfügbar. Dies kann auf bestehende Abonnements oder Kampagnenberechtigungsregeln zurückzuführen sein. Sie können sich für eine reguläre Mitgliedschaft anmelden. Wenn Sie glauben, dass dies ein Fehler ist, kontaktieren Sie den Support.',
     'modal.campaignRejection.option1': 'Reguläre Mitgliedschaft',
     'modal.campaignRejection.option2': 'Support kontaktieren',
-    'modal.paymentChoice.title': 'Zahlungsmethode wählen',
-    'modal.paymentChoice.message': 'Wie möchten Sie bezahlen?',
+    'modal.paymentChoice.title': 'Zahlung wählen',
     'modal.paymentChoice.card': 'Mit Karte zahlen',
     'modal.paymentChoice.mobilepay': 'Mit MobilePay zahlen',
+    'modal.paymentChoice.secure': 'Sichere Zahlung',
     'confirmation.failed.title': 'Die Zahlung wurde nicht abgeschlossen',
     'confirmation.title': 'You\'re in!',
     'confirmation.title.withName': 'Du bist dabei, {name}!',
@@ -21414,6 +21414,27 @@ async function generateMobilePayPaymentLink(orderId, returnUrl, payerAlias) {
   return data?.url || null;
 }
 
+/** "Produkt · Hal · 99,00 kr." line for the payment chooser, from the live order. */
+function buildPaymentChoiceSummary() {
+  const order = state.fullOrder;
+  const productName =
+    order?.valueCardItems?.[0]?.product?.name ||
+    order?.subscriptionItems?.[0]?.product?.name ||
+    order?.articleItems?.[0]?.product?.name ||
+    state.cartItems?.[0]?.name ||
+    null;
+  const gymName = order?.businessUnit?.name || state.selectedGymName || null;
+  let priceText = null;
+  const rawAmount = order?.price?.amount;
+  const amount = typeof rawAmount === 'object' ? rawAmount?.amount : rawAmount;
+  if (typeof amount === 'number' && !Number.isNaN(amount)) {
+    priceText = formatCurrencyHalfKrone(amount / 100);
+  } else if (typeof state.totals?.cartTotal === 'number') {
+    priceText = formatCurrencyHalfKrone(state.totals.cartTotal);
+  }
+  return [productName, gymName, priceText].filter(Boolean).join(' · ');
+}
+
 /**
  * One-off carts only: when BRP offers EPAYMENT (MobilePay) for this order, stop
  * the automatic card redirect and let the user choose. Returns true when the
@@ -21454,6 +21475,9 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
 
   const orderId = state.orderId;
   setCheckoutLoadingState(false);
+
+  const summaryEl = document.getElementById('paymentChoiceSummary');
+  if (summaryEl) summaryEl.textContent = buildPaymentChoiceSummary();
 
   const redirectTo = (link) => {
     try { persistOrderSnapshot(orderId); } catch (_) { /* snapshot is best-effort */ }
@@ -21503,9 +21527,6 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
   }
 
   modal.style.display = 'flex';
-  setTimeout(() => {
-    try { mobilePayBtn.focus(); } catch (_) { /* focus is best-effort */ }
-  }, 100);
   return true;
 }
 
