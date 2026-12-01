@@ -9858,6 +9858,11 @@ const translations = {
     'modal.cartOfferExpired.message': 'Tiden til at gennemføre dit køb er udløbet. Du kan stadig forsøge at betale til den viste pris, eller gå tilbage og vælge et andet medlemskab.',
     'modal.cartOfferExpired.continue': 'Fortsæt til betaling',
     'modal.cartOfferExpired.chooseOther': 'Vælg andet tilbud',
+    'modal.paymentChoice.title': 'Vælg betalingsmetode',
+    'modal.paymentChoice.message': 'Hvordan vil du betale?',
+    'modal.paymentChoice.card': 'Betal med kort',
+    'modal.paymentChoice.mobilepay': 'Betal med MobilePay',
+    'confirmation.failed.title': 'Betalingen blev ikke gennemført',
     'faq.title': 'Ofte stillede spørgsmål',
     'faq.gyms.openingHours.q': 'Hvad er åbningstiderne?',
     'faq.gyms.openingHours.a': 'Åbningstiderne varierer mellem hallerne. Du kan finde de aktuelle åbningstider på vores hjemmeside eller ved at kontakte den specifikke hal.',
@@ -10266,6 +10271,11 @@ const translations = {
     'modal.cartOfferExpired.message': 'The time to complete your purchase has run out. You can still try to pay at the price shown, or go back and choose another membership.',
     'modal.cartOfferExpired.continue': 'Continue to payment',
     'modal.cartOfferExpired.chooseOther': 'Choose another offer',
+    'modal.paymentChoice.title': 'Choose payment method',
+    'modal.paymentChoice.message': 'How would you like to pay?',
+    'modal.paymentChoice.card': 'Pay by card',
+    'modal.paymentChoice.mobilepay': 'Pay with MobilePay',
+    'confirmation.failed.title': "Payment couldn't be completed",
     'faq.title': 'Frequently Asked Questions',
     'faq.gyms.openingHours.q': 'What are the opening hours?',
     'faq.gyms.openingHours.intro': 'All Boulders are open from morning to evening 361 days a year:',
@@ -10535,6 +10545,11 @@ const translations = {
     'modal.campaignRejection.message': 'Dieses Angebot ist für Ihr Konto nicht verfügbar. Dies kann auf bestehende Abonnements oder Kampagnenberechtigungsregeln zurückzuführen sein. Sie können sich für eine reguläre Mitgliedschaft anmelden. Wenn Sie glauben, dass dies ein Fehler ist, kontaktieren Sie den Support.',
     'modal.campaignRejection.option1': 'Reguläre Mitgliedschaft',
     'modal.campaignRejection.option2': 'Support kontaktieren',
+    'modal.paymentChoice.title': 'Zahlungsmethode wählen',
+    'modal.paymentChoice.message': 'Wie möchten Sie bezahlen?',
+    'modal.paymentChoice.card': 'Mit Karte zahlen',
+    'modal.paymentChoice.mobilepay': 'Mit MobilePay zahlen',
+    'confirmation.failed.title': 'Die Zahlung wurde nicht abgeschlossen',
     'confirmation.title': 'You\'re in!',
     'confirmation.title.withName': 'Du bist dabei, {name}!',
     'confirmation.message': 'Willkommen in der Boulders-Community. Besuche eine Halle und fang an zu klettern!',
@@ -21295,6 +21310,143 @@ function isCheckoutSubscriptionPlan() {
   );
 }
 
+// MobilePay rides on BRP's EPAYMENT method and is offered for one-off purchases
+// only. Memberships must stay on the card flow (/api/payment/generate-link) so
+// the PSP can register a card for recurring billing.
+const EPAYMENT_PAYMENT_METHOD_ID = 33;
+
+/**
+ * True when the cart selection is a one-off product: klippekort / kaffekort /
+ * 99kr value cards (all 'punch-card' underneath) or the non-recurring 15-day
+ * pass. Memberships, campaigns and free trials are not one-off.
+ */
+function isOneOffCartSelection() {
+  const planId = typeof state.membershipPlanId === 'string' ? state.membershipPlanId : '';
+  if (state.selectedProductType === 'punch-card' || planId.startsWith('punch-')) return true;
+  if (state.selectedProductType === '15daypass' || planId.startsWith('15daypass-')) return true;
+  return false;
+}
+
+function buildBrpRequestHeaders() {
+  const token = typeof window.getAccessToken === 'function' ? window.getAccessToken() : null;
+  return {
+    'Accept-Language': getAcceptLanguageHeader(),
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+/** Payment methods BRP accepts for this specific order (?order= filters to applicable ones). */
+async function fetchApplicableOrderPaymentMethods(orderId) {
+  const businessUnitId = parseInt(state.selectedBusinessUnit, 10);
+  if (!businessUnitId || !orderId) return [];
+  const url = buildApiUrl({
+    baseUrl: authAPI?.baseUrl || null,
+    useProxy: authAPI?.useProxy ?? false,
+    path: `/api/ver3/businessunits/${businessUnitId}/paymentmethods?order=${orderId}`,
+  });
+  const data = await requestJson({ url, method: 'GET', headers: buildBrpRequestHeaders() });
+  return Array.isArray(data) ? data : [];
+}
+
+async function generateMobilePayPaymentLink(orderId, returnUrl) {
+  const url = buildApiUrl({
+    baseUrl: authAPI?.baseUrl || null,
+    useProxy: authAPI?.useProxy ?? false,
+    path: '/api/ver3/services/generatelink/payment',
+  });
+  const data = await requestJson({
+    url,
+    method: 'POST',
+    headers: buildBrpRequestHeaders(),
+    body: { order: orderId, returnUrl, paymentMethod: EPAYMENT_PAYMENT_METHOD_ID },
+  });
+  return data?.url || null;
+}
+
+/**
+ * One-off carts only: when BRP offers EPAYMENT (MobilePay) for this order, stop
+ * the automatic card redirect and let the user choose. Returns true when the
+ * chooser modal took over the flow; false means the caller should continue with
+ * the card redirect exactly as before.
+ */
+async function offerMobilePayChoiceIfAvailable(cardPaymentLink) {
+  let methods;
+  try {
+    methods = await fetchApplicableOrderPaymentMethods(state.orderId);
+  } catch (error) {
+    console.warn('[checkout] Payment methods lookup failed - continuing with card flow:', error);
+    return false;
+  }
+  const mobilePayAvailable = methods.some(
+    (method) => Number(method?.id) === EPAYMENT_PAYMENT_METHOD_ID
+  );
+  console.log('[checkout] MobilePay (EPAYMENT 33) available for order:', mobilePayAvailable);
+  if (!mobilePayAvailable) return false;
+
+  const modal = document.getElementById('paymentChoiceModal');
+  const cardBtn = document.getElementById('paymentChoiceCard');
+  const mobilePayBtn = document.getElementById('paymentChoiceMobilePay');
+  const closeBtn = document.getElementById('paymentChoiceModalClose');
+  if (!modal || !cardBtn || !mobilePayBtn) return false;
+
+  const orderId = state.orderId;
+  setCheckoutLoadingState(false);
+
+  const redirectTo = (link) => {
+    try { persistOrderSnapshot(orderId); } catch (_) { /* snapshot is best-effort */ }
+    showToast('Redirecting to secure payment...', 'info');
+    setTimeout(() => {
+      try {
+        window.location.replace(link);
+      } catch (_) {
+        window.location.href = link;
+      }
+    }, 500);
+  };
+
+  cardBtn.disabled = false;
+  mobilePayBtn.disabled = false;
+
+  // onclick assignment keeps the handlers idempotent when the modal is shown
+  // again after a payment retry.
+  cardBtn.onclick = () => {
+    modal.style.display = 'none';
+    redirectTo(cardPaymentLink);
+  };
+  mobilePayBtn.onclick = async () => {
+    cardBtn.disabled = true;
+    mobilePayBtn.disabled = true;
+    try {
+      const returnUrl = `${getReturnUrlBase()}${window.location.pathname}?payment=return&orderId=${orderId}&via=mobilepay`;
+      const link = await generateMobilePayPaymentLink(orderId, returnUrl);
+      if (!link || !(link.startsWith('http://') || link.startsWith('https://'))) {
+        throw new Error('MobilePay payment link missing from response');
+      }
+      modal.style.display = 'none';
+      redirectTo(link);
+    } catch (error) {
+      console.error('[checkout] MobilePay link generation failed:', error);
+      showToast(getErrorMessage(error, 'MobilePay'), 'error');
+      cardBtn.disabled = false;
+      mobilePayBtn.disabled = false;
+    }
+  };
+  if (closeBtn) {
+    closeBtn.onclick = () => {
+      modal.style.display = 'none';
+      state.checkoutInProgress = false;
+      setCheckoutLoadingState(false);
+    };
+  }
+
+  modal.style.display = 'flex';
+  setTimeout(() => {
+    try { mobilePayBtn.focus(); } catch (_) { /* focus is best-effort */ }
+  }, 100);
+  return true;
+}
+
 /**
  * Best-effort parse of amount still owed on an order (amount/currency shape varies by endpoint).
  */
@@ -23464,6 +23616,12 @@ async function handleCheckout() {
       state.checkoutInProgress = false;
       setCheckoutLoadingState(false);
     } else if (hasTrustedPaymentRedirect) {
+      // One-off carts may also pay with MobilePay when BRP offers EPAYMENT for
+      // this order; the chooser modal owns the redirect from here if shown.
+      if (isOneOffCartSelection()) {
+        const choiceShown = await offerMobilePayChoiceIfAvailable(effectivePaymentLink);
+        if (choiceShown) return;
+      }
       // Redirect to payment provider (never to Assently)
       console.log('[checkout] ✅ Valid payment link found, redirecting to payment provider...');
       console.log('[checkout] Payment link URL:', effectivePaymentLink);
@@ -24917,6 +25075,14 @@ async function loadOrderForConfirmation(orderId) {
     }
 
     if (initialLeftToPay !== null && initialLeftToPay > 0 && !initialIsPaid) {
+      // MobilePay (BRP's payment handler) returns without error params on an
+      // aborted payment, so an unpaid order here means failed, not settling.
+      // The card PSP signals failures via error/status params handled above.
+      if (urlParams.get('via') === 'mobilepay') {
+        console.warn('[Payment Return] ⚠️ MobilePay return with unpaid order - showing failure with retry');
+        showPaymentFailedMessage(order, orderId, null);
+        return;
+      }
       console.warn('[Payment Return] ⚠️ Payment not confirmed on initial fetch - showing pending immediately');
       showPaymentPendingMessage(order, orderId);
       return; // Don't continue with success page logic
@@ -25550,7 +25716,7 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
       paymentFailedTitle.className = 'payment-failed-title';
       confirmationHeader.insertBefore(paymentFailedTitle, quickStatus || reassuranceBar || failureActions || null);
     }
-    paymentFailedTitle.textContent = 'Payment Couldn\'t Be Completed';
+    paymentFailedTitle.textContent = t('confirmation.failed.title', 'Payment Couldn\'t Be Completed');
     
     // Create quick status
     if (!quickStatus) {

@@ -2029,6 +2029,31 @@
         </div>
     </div>
 
+    <!-- Payment method chooser (one-off products where BRP offers MobilePay) -->
+    <div class="terms-modal" id="paymentChoiceModal" style="display: none;">
+        <div class="terms-modal-content">
+            <div class="terms-modal-header">
+                <h3 class="terms-modal-title" data-i18n-key="modal.paymentChoice.title">Vælg betalingsmetode</h3>
+                <div class="terms-modal-header-actions">
+                    <button type="button" class="terms-modal-close" id="paymentChoiceModalClose" aria-label="Close">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M18 6L6 18M6 6l12 12"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            <div class="terms-modal-body">
+                <div class="campaign-rejection-content">
+                    <p class="campaign-rejection-message" data-i18n-key="modal.paymentChoice.message">Hvordan vil du betale?</p>
+                    <div class="campaign-rejection-actions">
+                        <button type="button" class="campaign-rejection-btn campaign-rejection-btn-primary" id="paymentChoiceCard" data-i18n-key="modal.paymentChoice.card">Betal med kort</button>
+                        <button type="button" class="campaign-rejection-btn campaign-rejection-btn-secondary" id="paymentChoiceMobilePay" data-i18n-key="modal.paymentChoice.mobilepay">Betal med MobilePay</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Minimal floating "Report a problem" trigger (opens Sentry User Feedback) -->
     <button
         type="button"
