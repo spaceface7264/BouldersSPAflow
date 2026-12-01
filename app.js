@@ -21349,7 +21349,27 @@ async function fetchApplicableOrderPaymentMethods(orderId) {
   return Array.isArray(data) ? data : [];
 }
 
-async function generateMobilePayPaymentLink(orderId, returnUrl) {
+/**
+ * BRP requires payerAlias (the customer's mobile number) for EPAYMENT link
+ * generation — omitting it is a 403 INVALID_INPUT / FIELD_MANDATORY, verified
+ * against the live API. Prefer the BRP customer record, fall back to the form.
+ */
+function resolveMobilePayPayerAlias(payload, customer) {
+  const recordPhone = customer?.mobilePhone;
+  const formPhone = payload?.customer?.phone;
+  const number =
+    recordPhone?.number ||
+    formPhone?.number ||
+    (typeof formPhone === 'string' ? formPhone : null);
+  if (!number) return null;
+  const countryCode = recordPhone?.countryCode || formPhone?.countryCode || '+45';
+  return {
+    number: String(number).replace(/\s+/g, ''),
+    countryCode: String(countryCode),
+  };
+}
+
+async function generateMobilePayPaymentLink(orderId, returnUrl, payerAlias) {
   const url = buildApiUrl({
     baseUrl: authAPI?.baseUrl || null,
     useProxy: authAPI?.useProxy ?? false,
@@ -21359,7 +21379,12 @@ async function generateMobilePayPaymentLink(orderId, returnUrl) {
     url,
     method: 'POST',
     headers: buildBrpRequestHeaders(),
-    body: { order: orderId, returnUrl, paymentMethod: EPAYMENT_PAYMENT_METHOD_ID },
+    body: {
+      order: orderId,
+      returnUrl,
+      paymentMethod: EPAYMENT_PAYMENT_METHOD_ID,
+      ...(payerAlias ? { payerAlias } : {}),
+    },
   });
   return data?.url || null;
 }
@@ -21370,7 +21395,13 @@ async function generateMobilePayPaymentLink(orderId, returnUrl) {
  * chooser modal took over the flow; false means the caller should continue with
  * the card redirect exactly as before.
  */
-async function offerMobilePayChoiceIfAvailable(cardPaymentLink) {
+async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
+  if (!payerAlias) {
+    // BRP rejects EPAYMENT links without a payer phone number, so without one
+    // there is nothing to offer — stay on the card flow.
+    console.warn('[checkout] No customer phone number for payerAlias - skipping MobilePay offer');
+    return false;
+  }
   let methods;
   try {
     methods = await fetchApplicableOrderPaymentMethods(state.orderId);
@@ -21419,7 +21450,7 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink) {
     mobilePayBtn.disabled = true;
     try {
       const returnUrl = `${getReturnUrlBase()}${window.location.pathname}?payment=return&orderId=${orderId}&via=mobilepay`;
-      const link = await generateMobilePayPaymentLink(orderId, returnUrl);
+      const link = await generateMobilePayPaymentLink(orderId, returnUrl, payerAlias);
       if (!link || !(link.startsWith('http://') || link.startsWith('https://'))) {
         throw new Error('MobilePay payment link missing from response');
       }
@@ -23619,7 +23650,10 @@ async function handleCheckout() {
       // One-off carts may also pay with MobilePay when BRP offers EPAYMENT for
       // this order; the chooser modal owns the redirect from here if shown.
       if (isOneOffCartSelection()) {
-        const choiceShown = await offerMobilePayChoiceIfAvailable(effectivePaymentLink);
+        const choiceShown = await offerMobilePayChoiceIfAvailable(
+          effectivePaymentLink,
+          resolveMobilePayPayerAlias(payload, customer)
+        );
         if (choiceShown) return;
       }
       // Redirect to payment provider (never to Assently)
