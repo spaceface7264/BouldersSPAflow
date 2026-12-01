@@ -2029,6 +2029,48 @@
         </div>
     </div>
 
+    <!-- Payment method chooser (one-off products where BRP offers MobilePay) -->
+    <div class="terms-modal" id="paymentChoiceModal" style="display: none;">
+        <div class="terms-modal-content payment-choice-content">
+            <div class="payment-choice-handle" aria-hidden="true"></div>
+            <div class="payment-choice-header">
+                <h3 class="payment-choice-title" data-i18n-key="modal.paymentChoice.title">Vælg betaling</h3>
+                <button type="button" class="payment-choice-close" id="paymentChoiceModalClose" aria-label="Close">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 6L6 18M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="payment-choice-summary" id="paymentChoiceSummary" hidden>
+                <div class="payment-choice-summary-info">
+                    <span class="payment-choice-summary-product" id="paymentChoiceSummaryProduct"></span>
+                    <span class="payment-choice-summary-gym" id="paymentChoiceSummaryGym"></span>
+                </div>
+                <span class="payment-choice-summary-price" id="paymentChoiceSummaryPrice"></span>
+            </div>
+            <div class="payment-choice-actions">
+                <button type="button" class="payment-choice-btn payment-choice-btn-mobilepay" id="paymentChoiceMobilePay">
+                    <span data-i18n-key="modal.paymentChoice.payWith">Betal med</span>
+                    <img src="/assets/mobilepay-logo.svg" alt="MobilePay" height="22">
+                </button>
+                <button type="button" class="payment-choice-btn payment-choice-btn-card" id="paymentChoiceCard">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="5" width="20" height="14" rx="2"/>
+                        <line x1="2" y1="10" x2="22" y2="10"/>
+                    </svg>
+                    <span data-i18n-key="modal.paymentChoice.card">Betal med kort</span>
+                </button>
+            </div>
+            <p class="payment-choice-secure">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2"/>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+                <span data-i18n-key="modal.paymentChoice.secure">Sikker betaling</span>
+            </p>
+        </div>
+    </div>
+
     <!-- Minimal floating "Report a problem" trigger (opens Sentry User Feedback) -->
     <button
         type="button"
