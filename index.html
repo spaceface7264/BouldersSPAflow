@@ -2040,11 +2040,14 @@
                     </svg>
                 </button>
             </div>
-            <p class="payment-choice-summary" id="paymentChoiceSummary"></p>
+            <p class="payment-choice-summary" id="paymentChoiceSummary" hidden>
+                <span class="payment-choice-summary-line" id="paymentChoiceSummaryProduct"></span>
+                <span class="payment-choice-summary-price" id="paymentChoiceSummaryPrice"></span>
+            </p>
             <div class="payment-choice-actions">
                 <button type="button" class="payment-choice-btn payment-choice-btn-mobilepay" id="paymentChoiceMobilePay">
-                    <img src="/assets/mobilepay-logo.svg" alt="" width="21" height="22">
-                    <span data-i18n-key="modal.paymentChoice.mobilepay">Betal med MobilePay</span>
+                    <span data-i18n-key="modal.paymentChoice.payWith">Betal med</span>
+                    <img src="/assets/mobilepay-logo.svg" alt="MobilePay" height="36">
                 </button>
                 <button type="button" class="payment-choice-btn payment-choice-btn-card" id="paymentChoiceCard">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

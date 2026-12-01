@@ -9860,7 +9860,7 @@ const translations = {
     'modal.cartOfferExpired.chooseOther': 'Vælg andet tilbud',
     'modal.paymentChoice.title': 'Vælg betaling',
     'modal.paymentChoice.card': 'Betal med kort',
-    'modal.paymentChoice.mobilepay': 'Betal med MobilePay',
+    'modal.paymentChoice.payWith': 'Betal med',
     'modal.paymentChoice.secure': 'Sikker betaling',
     'confirmation.failed.title': 'Betalingen blev ikke gennemført',
     'faq.title': 'Ofte stillede spørgsmål',
@@ -10273,7 +10273,7 @@ const translations = {
     'modal.cartOfferExpired.chooseOther': 'Choose another offer',
     'modal.paymentChoice.title': 'Choose payment',
     'modal.paymentChoice.card': 'Pay by card',
-    'modal.paymentChoice.mobilepay': 'Pay with MobilePay',
+    'modal.paymentChoice.payWith': 'Pay with',
     'modal.paymentChoice.secure': 'Secure payment',
     'confirmation.failed.title': "Payment couldn't be completed",
     'faq.title': 'Frequently Asked Questions',
@@ -10547,7 +10547,7 @@ const translations = {
     'modal.campaignRejection.option2': 'Support kontaktieren',
     'modal.paymentChoice.title': 'Zahlung wählen',
     'modal.paymentChoice.card': 'Mit Karte zahlen',
-    'modal.paymentChoice.mobilepay': 'Mit MobilePay zahlen',
+    'modal.paymentChoice.payWith': 'Bezahlen mit',
     'modal.paymentChoice.secure': 'Sichere Zahlung',
     'confirmation.failed.title': 'Die Zahlung wurde nicht abgeschlossen',
     'confirmation.title': 'You\'re in!',
@@ -21414,25 +21414,49 @@ async function generateMobilePayPaymentLink(orderId, returnUrl, payerAlias) {
   return data?.url || null;
 }
 
-/** "Produkt · Hal · 99,00 kr." line for the payment chooser, from the live order. */
+// Display-name overrides for the payment chooser — BRP product names are not
+// always customer-friendly. Add new mappings here.
+const PAYMENT_CHOICE_PRODUCT_DISPLAY_NAMES = Object.freeze({
+  'Prøveperiode (15 Dage)': '15-dages pas',
+});
+
+/** "350 kr" — half-krone rounded, decimals only when the øre part is non-zero. */
+function formatPaymentChoicePrice(amountKr) {
+  const rounded = roundToHalfKrone(amountKr);
+  const hasOre = rounded % 1 !== 0;
+  const text = new Intl.NumberFormat('da-DK', {
+    minimumFractionDigits: hasOre ? 2 : 0,
+    maximumFractionDigits: hasOre ? 2 : 0,
+  }).format(rounded);
+  return `${text} kr`;
+}
+
+/** Payment chooser order summary: "{product} · {gym}" line plus a price line. */
 function buildPaymentChoiceSummary() {
   const order = state.fullOrder;
-  const productName =
+  const rawProductName =
     order?.valueCardItems?.[0]?.product?.name ||
     order?.subscriptionItems?.[0]?.product?.name ||
     order?.articleItems?.[0]?.product?.name ||
     state.cartItems?.[0]?.name ||
     null;
-  const gymName = order?.businessUnit?.name || state.selectedGymName || null;
+  const productName = rawProductName
+    ? PAYMENT_CHOICE_PRODUCT_DISPLAY_NAMES[rawProductName] || rawProductName
+    : null;
+  const rawGymName = order?.businessUnit?.name || state.selectedGymName || null;
+  const gymName = rawGymName ? String(rawGymName).replace(/^Boulders\s+/i, '') : null;
   let priceText = null;
   const rawAmount = order?.price?.amount;
   const amount = typeof rawAmount === 'object' ? rawAmount?.amount : rawAmount;
   if (typeof amount === 'number' && !Number.isNaN(amount)) {
-    priceText = formatCurrencyHalfKrone(amount / 100);
+    priceText = formatPaymentChoicePrice(amount / 100);
   } else if (typeof state.totals?.cartTotal === 'number') {
-    priceText = formatCurrencyHalfKrone(state.totals.cartTotal);
+    priceText = formatPaymentChoicePrice(state.totals.cartTotal);
   }
-  return [productName, gymName, priceText].filter(Boolean).join(' · ');
+  return {
+    productLine: [productName, gymName].filter(Boolean).join(' · '),
+    priceText,
+  };
 }
 
 /**
@@ -21477,7 +21501,14 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
   setCheckoutLoadingState(false);
 
   const summaryEl = document.getElementById('paymentChoiceSummary');
-  if (summaryEl) summaryEl.textContent = buildPaymentChoiceSummary();
+  if (summaryEl) {
+    const { productLine, priceText } = buildPaymentChoiceSummary();
+    const productEl = document.getElementById('paymentChoiceSummaryProduct');
+    const priceEl = document.getElementById('paymentChoiceSummaryPrice');
+    if (productEl) productEl.textContent = productLine || '';
+    if (priceEl) priceEl.textContent = priceText || '';
+    summaryEl.hidden = !productLine && !priceText;
+  }
 
   const redirectTo = (link) => {
     try { persistOrderSnapshot(orderId); } catch (_) { /* snapshot is best-effort */ }

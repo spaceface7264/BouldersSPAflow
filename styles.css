@@ -7681,12 +7681,28 @@ body.password-reset-route .global-footer {
     background: rgba(255, 255, 255, 0.08);
 }
 #paymentChoiceModal .payment-choice-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     margin: 0 0 20px;
-    font-size: var(--font-size-sm);
     line-height: 1.5;
+}
+#paymentChoiceModal .payment-choice-summary[hidden] {
+    display: none;
+}
+#paymentChoiceModal .payment-choice-summary-line {
+    font-size: var(--font-size-sm);
     color: var(--color-text-secondary);
 }
-#paymentChoiceModal .payment-choice-summary:empty {
+#paymentChoiceModal .payment-choice-summary-line:empty {
+    display: none;
+}
+#paymentChoiceModal .payment-choice-summary-price {
+    font-size: var(--font-size-base);
+    font-weight: 500;
+    color: #fff;
+}
+#paymentChoiceModal .payment-choice-summary-price:empty {
     display: none;
 }
 #paymentChoiceModal .payment-choice-actions {
@@ -7730,8 +7746,10 @@ body.password-reset-route .global-footer {
 }
 #paymentChoiceModal .payment-choice-btn-mobilepay img {
     display: block;
-    width: 21px;
-    height: auto;
+    /* The wordmark band is ~30% of the logo's height — 36px makes the
+       "MobilePay" wordmark visually match the button's text size. */
+    height: 36px;
+    width: auto;
 }
 #paymentChoiceModal .payment-choice-btn-card {
     background: transparent;
