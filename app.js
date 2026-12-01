@@ -21352,21 +21352,46 @@ async function fetchApplicableOrderPaymentMethods(orderId) {
 /**
  * BRP requires payerAlias (the customer's mobile number) for EPAYMENT link
  * generation — omitting it is a 403 INVALID_INPUT / FIELD_MANDATORY, verified
- * against the live API. Prefer the BRP customer record, fall back to the form.
+ * against the live API.
  */
-function resolveMobilePayPayerAlias(payload, customer) {
-  const recordPhone = customer?.mobilePhone;
-  const formPhone = payload?.customer?.phone;
-  const number =
-    recordPhone?.number ||
-    formPhone?.number ||
-    (typeof formPhone === 'string' ? formPhone : null);
-  if (!number) return null;
-  const countryCode = recordPhone?.countryCode || formPhone?.countryCode || '+45';
-  return {
-    number: String(number).replace(/\s+/g, ''),
-    countryCode: String(countryCode),
-  };
+function normalizePayerAliasPhone(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') {
+    const number = raw.number ? String(raw.number).replace(/\s+/g, '') : null;
+    if (!number) return null;
+    return { number, countryCode: String(raw.countryCode || '+45') };
+  }
+  if (typeof raw !== 'string') return null;
+  const compact = raw.replace(/\s+/g, '');
+  if (!compact) return null;
+  if (compact.startsWith('+45')) return { number: compact.slice(3), countryCode: '+45' };
+  if (compact.startsWith('+')) return null; // unknown country split — don't guess
+  return { number: compact, countryCode: '+45' };
+}
+
+/**
+ * The customer creation response only exists for brand-new signups; logged-in
+ * checkouts leave `customer` null and the profile form empty, so fall through
+ * to the authenticated profile and finally a fresh profile fetch.
+ */
+async function resolveMobilePayPayerAlias(payload, customer) {
+  const direct =
+    normalizePayerAliasPhone(customer?.mobilePhone) ||
+    normalizePayerAliasPhone(state.authenticatedCustomer?.mobilePhone) ||
+    normalizePayerAliasPhone(state.authenticatedCustomer?.phone) ||
+    normalizePayerAliasPhone(payload?.customer?.phone);
+  if (direct) return direct;
+  if (!state.customerId) return null;
+  try {
+    const profile = await authAPI.getCustomer(String(state.customerId));
+    return (
+      normalizePayerAliasPhone(profile?.mobilePhone) ||
+      normalizePayerAliasPhone(profile?.phone)
+    );
+  } catch (error) {
+    console.warn('[checkout] Could not fetch customer profile for payerAlias:', error);
+    return null;
+  }
 }
 
 async function generateMobilePayPaymentLink(orderId, returnUrl, payerAlias) {
@@ -21396,23 +21421,29 @@ async function generateMobilePayPaymentLink(orderId, returnUrl, payerAlias) {
  * the card redirect exactly as before.
  */
 async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
+  // A missing payerAlias no longer hides the offer — BRP's own error surfaces
+  // in a toast on click instead of MobilePay silently disappearing.
+  // console.info is used for the offer decision: unlike log/warn it is not
+  // stubbed out in production, so previews can be diagnosed without DEBUG_LOGS.
   if (!payerAlias) {
-    // BRP rejects EPAYMENT links without a payer phone number, so without one
-    // there is nothing to offer — stay on the card flow.
-    console.warn('[checkout] No customer phone number for payerAlias - skipping MobilePay offer');
-    return false;
+    console.info('[checkout] No payer phone resolved - BRP may reject the MobilePay link');
   }
   let methods;
   try {
     methods = await fetchApplicableOrderPaymentMethods(state.orderId);
   } catch (error) {
-    console.warn('[checkout] Payment methods lookup failed - continuing with card flow:', error);
+    console.info('[checkout] Payment methods lookup failed - continuing with card flow:', error);
     return false;
   }
   const mobilePayAvailable = methods.some(
     (method) => Number(method?.id) === EPAYMENT_PAYMENT_METHOD_ID
   );
-  console.log('[checkout] MobilePay (EPAYMENT 33) available for order:', mobilePayAvailable);
+  console.info(
+    '[checkout] MobilePay (EPAYMENT 33) available for order:',
+    mobilePayAvailable,
+    '- methods:',
+    methods.map((m) => `${m?.id}:${m?.type || ''}`).join(', ')
+  );
   if (!mobilePayAvailable) return false;
 
   const modal = document.getElementById('paymentChoiceModal');
@@ -23650,10 +23681,8 @@ async function handleCheckout() {
       // One-off carts may also pay with MobilePay when BRP offers EPAYMENT for
       // this order; the chooser modal owns the redirect from here if shown.
       if (isOneOffCartSelection()) {
-        const choiceShown = await offerMobilePayChoiceIfAvailable(
-          effectivePaymentLink,
-          resolveMobilePayPayerAlias(payload, customer)
-        );
+        const payerAlias = await resolveMobilePayPayerAlias(payload, customer);
+        const choiceShown = await offerMobilePayChoiceIfAvailable(effectivePaymentLink, payerAlias);
         if (choiceShown) return;
       }
       // Redirect to payment provider (never to Assently)
