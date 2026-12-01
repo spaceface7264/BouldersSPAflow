@@ -21293,6 +21293,25 @@ function resetOrderStateForProductChange(reason = 'product-change') {
   }
 }
 
+// Plan-id prefix → how the product behaves at checkout, on two independent
+// axes: `subscription` (attached to the order as a BRP subscription) and
+// `oneOffPayment` (non-recurring, so MobilePay may be offered). Both
+// classifiers below read this map — a new prefix is classified here, once.
+const PLAN_PREFIX_TRAITS = Object.freeze({
+  'membership-': { subscription: true, oneOffPayment: false },
+  'campaign-': { subscription: true, oneOffPayment: false },
+  'freetrial-': { subscription: true, oneOffPayment: false },
+  '15daypass-': { subscription: true, oneOffPayment: true },
+  'punch-': { subscription: false, oneOffPayment: true },
+});
+
+function planIdHasTrait(planId, trait) {
+  if (typeof planId !== 'string') return false;
+  return Object.entries(PLAN_PREFIX_TRAITS).some(
+    ([prefix, traits]) => traits[trait] && planId.startsWith(prefix)
+  );
+}
+
 /** True when cart selection is a subscription product (membership, campaign, 15-day pass, free trial), not punch-cards. */
 function isCheckoutSubscriptionPlan() {
   const planId = state.membershipPlanId;
@@ -21302,11 +21321,7 @@ function isCheckoutSubscriptionPlan() {
   return (
     state.selectedProductType === 'membership' ||
     state.selectedProductType === '15daypass' ||
-    (typeof planId === 'string' &&
-      (planId.startsWith('membership-') ||
-        planId.startsWith('campaign-') ||
-        planId.startsWith('15daypass-') ||
-        planId.startsWith('freetrial-')))
+    planIdHasTrait(planId, 'subscription')
   );
 }
 
@@ -21321,10 +21336,9 @@ const EPAYMENT_PAYMENT_METHOD_ID = 33;
  * pass. Memberships, campaigns and free trials are not one-off.
  */
 function isOneOffCartSelection() {
-  const planId = typeof state.membershipPlanId === 'string' ? state.membershipPlanId : '';
-  if (state.selectedProductType === 'punch-card' || planId.startsWith('punch-')) return true;
-  if (state.selectedProductType === '15daypass' || planId.startsWith('15daypass-')) return true;
-  return false;
+  if (state.selectedProductType === 'punch-card') return true;
+  if (state.selectedProductType === '15daypass') return true;
+  return planIdHasTrait(state.membershipPlanId, 'oneOffPayment');
 }
 
 function buildBrpRequestHeaders() {
@@ -21336,15 +21350,21 @@ function buildBrpRequestHeaders() {
   };
 }
 
+function buildBrpApiUrl(path) {
+  return buildApiUrl({
+    baseUrl: authAPI?.baseUrl || null,
+    useProxy: authAPI?.useProxy ?? false,
+    path,
+  });
+}
+
 /** Payment methods BRP accepts for this specific order (?order= filters to applicable ones). */
 async function fetchApplicableOrderPaymentMethods(orderId) {
   const businessUnitId = parseInt(state.selectedBusinessUnit, 10);
   if (!businessUnitId || !orderId) return [];
-  const url = buildApiUrl({
-    baseUrl: authAPI?.baseUrl || null,
-    useProxy: authAPI?.useProxy ?? false,
-    path: `/api/ver3/businessunits/${businessUnitId}/paymentmethods?order=${orderId}`,
-  });
+  const url = buildBrpApiUrl(
+    `/api/ver3/businessunits/${businessUnitId}/paymentmethods?order=${orderId}`
+  );
   const data = await requestJson({ url, method: 'GET', headers: buildBrpRequestHeaders() });
   return Array.isArray(data) ? data : [];
 }
@@ -21395,11 +21415,7 @@ async function resolveMobilePayPayerAlias(payload, customer) {
 }
 
 async function generateMobilePayPaymentLink(orderId, returnUrl, payerAlias) {
-  const url = buildApiUrl({
-    baseUrl: authAPI?.baseUrl || null,
-    useProxy: authAPI?.useProxy ?? false,
-    path: '/api/ver3/services/generatelink/payment',
-  });
+  const url = buildBrpApiUrl('/api/ver3/services/generatelink/payment');
   const data = await requestJson({
     url,
     method: 'POST',
@@ -21463,16 +21479,14 @@ function buildPaymentChoiceSummary() {
  * One-off carts only: when BRP offers EPAYMENT (MobilePay) for this order, stop
  * the automatic card redirect and let the user choose. Returns true when the
  * chooser modal took over the flow; false means the caller should continue with
- * the card redirect exactly as before.
+ * the card redirect exactly as before. `payload`/`customer` come from
+ * handleCheckout and feed the payerAlias lookup, which runs only when MobilePay
+ * is actually clicked (it can cost a profile fetch).
+ *
+ * console.info is used for the offer decisions: unlike log/warn it is not
+ * stubbed out in production, so previews can be diagnosed without DEBUG_LOGS.
  */
-async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
-  // A missing payerAlias no longer hides the offer — BRP's own error surfaces
-  // in a toast on click instead of MobilePay silently disappearing.
-  // console.info is used for the offer decision: unlike log/warn it is not
-  // stubbed out in production, so previews can be diagnosed without DEBUG_LOGS.
-  if (!payerAlias) {
-    console.info('[checkout] No payer phone resolved - BRP may reject the MobilePay link');
-  }
+async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payload, customer) {
   let methods;
   try {
     methods = await fetchApplicableOrderPaymentMethods(state.orderId);
@@ -21510,31 +21524,53 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
     summaryEl.hidden = !productLine && !priceText;
   }
 
+  const setButtonsDisabled = (disabled) => {
+    cardBtn.disabled = disabled;
+    mobilePayBtn.disabled = disabled;
+  };
+
   const redirectTo = (link) => {
     try { persistOrderSnapshot(orderId); } catch (_) { /* snapshot is best-effort */ }
     showToast('Redirecting to secure payment...', 'info');
     setTimeout(() => {
       try {
         window.location.replace(link);
-      } catch (_) {
-        window.location.href = link;
+      } catch (replaceError) {
+        try {
+          window.location.href = link;
+        } catch (hrefError) {
+          // Same recovery as the card redirect block in handleCheckout: never
+          // leave the user on a dead page with checkout silently locked.
+          console.error('[checkout] ❌ Redirect failed with href:', hrefError);
+          showToast('Failed to redirect to payment. Please contact support.', 'error');
+          state.checkoutInProgress = false;
+          setCheckoutLoadingState(false);
+          setButtonsDisabled(false);
+          modal.style.display = 'flex';
+        }
       }
     }, 500);
   };
 
-  cardBtn.disabled = false;
-  mobilePayBtn.disabled = false;
+  setButtonsDisabled(false);
 
   // onclick assignment keeps the handlers idempotent when the modal is shown
-  // again after a payment retry.
+  // again after a payment retry. Both handlers disable the pair immediately so
+  // the other option cannot fire during the delayed redirect.
   cardBtn.onclick = () => {
+    setButtonsDisabled(true);
     modal.style.display = 'none';
     redirectTo(cardPaymentLink);
   };
   mobilePayBtn.onclick = async () => {
-    cardBtn.disabled = true;
-    mobilePayBtn.disabled = true;
+    setButtonsDisabled(true);
     try {
+      const payerAlias = await resolveMobilePayPayerAlias(payload, customer);
+      if (!payerAlias) {
+        // BRP rejects EPAYMENT links without a payer phone; let its error
+        // surface in the toast below rather than hiding the button earlier.
+        console.info('[checkout] No payer phone resolved - BRP may reject the MobilePay link');
+      }
       const returnUrl = `${getReturnUrlBase()}${window.location.pathname}?payment=return&orderId=${orderId}&via=mobilepay`;
       const link = await generateMobilePayPaymentLink(orderId, returnUrl, payerAlias);
       if (!link || !(link.startsWith('http://') || link.startsWith('https://'))) {
@@ -21545,8 +21581,7 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
     } catch (error) {
       console.error('[checkout] MobilePay link generation failed:', error);
       showToast(getErrorMessage(error, 'MobilePay'), 'error');
-      cardBtn.disabled = false;
-      mobilePayBtn.disabled = false;
+      setButtonsDisabled(false);
     }
   };
   if (closeBtn) {
@@ -21554,6 +21589,10 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payerAlias) {
       modal.style.display = 'none';
       state.checkoutInProgress = false;
       setCheckoutLoadingState(false);
+      // Drop the aborted attempt's link so no later checkout run can fall back
+      // to a link generated before the cart changed.
+      state.paymentLink = null;
+      state.paymentLinkGenerated = false;
     };
   }
 
@@ -23733,8 +23772,7 @@ async function handleCheckout() {
       // One-off carts may also pay with MobilePay when BRP offers EPAYMENT for
       // this order; the chooser modal owns the redirect from here if shown.
       if (isOneOffCartSelection()) {
-        const payerAlias = await resolveMobilePayPayerAlias(payload, customer);
-        const choiceShown = await offerMobilePayChoiceIfAvailable(effectivePaymentLink, payerAlias);
+        const choiceShown = await offerMobilePayChoiceIfAvailable(effectivePaymentLink, payload, customer);
         if (choiceShown) return;
       }
       // Redirect to payment provider (never to Assently)
