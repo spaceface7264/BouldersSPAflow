@@ -21469,10 +21469,7 @@ function buildPaymentChoiceSummary() {
   } else if (typeof state.totals?.cartTotal === 'number') {
     priceText = formatPaymentChoicePrice(state.totals.cartTotal);
   }
-  return {
-    productLine: [productName, gymName].filter(Boolean).join(' · '),
-    priceText,
-  };
+  return { productName, gymName, priceText };
 }
 
 /**
@@ -21516,12 +21513,14 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payload, custome
 
   const summaryEl = document.getElementById('paymentChoiceSummary');
   if (summaryEl) {
-    const { productLine, priceText } = buildPaymentChoiceSummary();
+    const { productName, gymName, priceText } = buildPaymentChoiceSummary();
     const productEl = document.getElementById('paymentChoiceSummaryProduct');
+    const gymEl = document.getElementById('paymentChoiceSummaryGym');
     const priceEl = document.getElementById('paymentChoiceSummaryPrice');
-    if (productEl) productEl.textContent = productLine || '';
+    if (productEl) productEl.textContent = productName || '';
+    if (gymEl) gymEl.textContent = gymName || '';
     if (priceEl) priceEl.textContent = priceText || '';
-    summaryEl.hidden = !productLine && !priceText;
+    summaryEl.hidden = !productName && !gymName && !priceText;
   }
 
   const setButtonsDisabled = (disabled) => {

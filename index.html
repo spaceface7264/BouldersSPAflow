@@ -2032,6 +2032,7 @@
     <!-- Payment method chooser (one-off products where BRP offers MobilePay) -->
     <div class="terms-modal" id="paymentChoiceModal" style="display: none;">
         <div class="terms-modal-content payment-choice-content">
+            <div class="payment-choice-handle" aria-hidden="true"></div>
             <div class="payment-choice-header">
                 <h3 class="payment-choice-title" data-i18n-key="modal.paymentChoice.title">Vælg betaling</h3>
                 <button type="button" class="payment-choice-close" id="paymentChoiceModalClose" aria-label="Close">
@@ -2040,14 +2041,17 @@
                     </svg>
                 </button>
             </div>
-            <p class="payment-choice-summary" id="paymentChoiceSummary" hidden>
-                <span class="payment-choice-summary-line" id="paymentChoiceSummaryProduct"></span>
+            <div class="payment-choice-summary" id="paymentChoiceSummary" hidden>
+                <div class="payment-choice-summary-info">
+                    <span class="payment-choice-summary-product" id="paymentChoiceSummaryProduct"></span>
+                    <span class="payment-choice-summary-gym" id="paymentChoiceSummaryGym"></span>
+                </div>
                 <span class="payment-choice-summary-price" id="paymentChoiceSummaryPrice"></span>
-            </p>
+            </div>
             <div class="payment-choice-actions">
                 <button type="button" class="payment-choice-btn payment-choice-btn-mobilepay" id="paymentChoiceMobilePay">
                     <span data-i18n-key="modal.paymentChoice.payWith">Betal med</span>
-                    <img src="/assets/mobilepay-logo.svg" alt="MobilePay" height="36">
+                    <img src="/assets/mobilepay-logo.svg" alt="MobilePay" height="22">
                 </button>
                 <button type="button" class="payment-choice-btn payment-choice-btn-card" id="paymentChoiceCard">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
