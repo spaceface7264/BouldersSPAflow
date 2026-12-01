@@ -21461,12 +21461,17 @@ function buildPaymentChoiceSummary() {
     : null;
   const rawGymName = order?.businessUnit?.name || state.selectedGymName || null;
   const gymName = rawGymName ? String(rawGymName).replace(/^Boulders\s+/i, '') : null;
+  // Prefer the live order total, but fall through on 0: on the no-membership
+  // checkout path state.fullOrder is only re-fetched when addons exist, so for
+  // punch-card/99kr carts it can still be the just-created EMPTY order with
+  // price.amount 0 while the real total lives in cartTotal (the payment link
+  // itself is generated backend-side and was always correct).
   let priceText = null;
   const rawAmount = order?.price?.amount;
   const amount = typeof rawAmount === 'object' ? rawAmount?.amount : rawAmount;
-  if (typeof amount === 'number' && !Number.isNaN(amount)) {
+  if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
     priceText = formatPaymentChoicePrice(amount / 100);
-  } else if (typeof state.totals?.cartTotal === 'number') {
+  } else if (typeof state.totals?.cartTotal === 'number' && state.totals.cartTotal > 0) {
     priceText = formatPaymentChoicePrice(state.totals.cartTotal);
   }
   return { productName, gymName, priceText };
