@@ -488,9 +488,13 @@ function notesHTML(sheet) {
       <li><b>Email lookup before login: no endpoint.</b> Best candidate is <code>POST /services/validate/customers</code>, which may answer EMAIL_ALREADY_EXISTS. Needs a live test. Fallback is the "Har du allerede en profil? Log ind" link.</li>
       <li><b>MobilePay: not in the spec.</b> The live code already maps MobilePay to payment method 3. Confirm with a live call to the gym's payment methods.</li>
       <li><b>Change membership or home gym: goes through support.</b> BRP has no API for it (only freeze and terminate), so the member screen sends people to medlem@boulders.dk.</li></ul></div>
-    <div class="stack q"><div class="label">Still your call</div><ul>
-      <li><b>Existing member rules.</b> My defaults: no second membership here, and trial pass plus 99 kr are new climbers only.</li>
-      <li><b>Boost.</b> OK to drop it as a step and keep one add-on on the payment screen?</li>
+    <div class="stack q"><div class="label">Decided</div><ul>
+      <li><b>Voksen stays preselected.</b></li>
+      <li><b>Boost is not its own step.</b> One optional add-on on the payment screen.</li>
+      <li><b>Existing member rules hold.</b> No second membership here. Trial pass and 99 kr are for new climbers only.</li>
+      <li><b>Change membership or home gym goes through support.</b></li></ul></div>
+    <div class="stack q"><div class="label">Still open</div><ul>
+      <li><b>Email lookup and MobilePay.</b> Both need a live BRP test.</li>
       <li><b>Three tabs.</b> Fitness membership and campaigns as extra rows under Medlemskab is my default.</li></ul></div>
     <p>Gym names, prices, the add-on and the discount code are placeholders. Real values come from BRP. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 8 fields, 1 required checkbox.</p>`;
 }
