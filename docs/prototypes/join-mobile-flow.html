@@ -103,6 +103,10 @@ h1 { font-size: 26px; line-height: 1.15; font-weight: 800; margin: 0; text-wrap:
 .field .msg { font-size: 13px; color: var(--err); min-height: 0; }
 .field.good > label::after { content: " ✓"; color: var(--ok); font-weight: 700; }
 .alert { border: 1.5px solid var(--err); }
+.field .check input { min-height: 0; width: 22px; height: 22px; padding: 0; }
+.faq-d { display: none; }
+.stage[data-desk] .faq-d { display: block; margin: 4px auto 0; }
+.stage[data-desk] .faq-m { display: none; }
 .spin { width: 18px; height: 18px; border: 2.5px solid color-mix(in srgb, var(--accent-ink) 35%, transparent); border-top-color: var(--accent-ink); border-radius: 50%; display: inline-block; vertical-align: -3px; margin-right: 10px; animation: spin 0.7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .cta:disabled { opacity: 0.9; cursor: progress; }
@@ -373,7 +377,7 @@ const V = {
       <div class="sum" id="sum">${sumLines(t)}</div>
       ${S.couponOpen && !S.coupon ? `<div class="field"><label for="code">Rabatkode</label><div class="phone-in" style="grid-template-columns:1fr 110px"><input id="code" autocapitalize="characters" placeholder="Prøv KLATRE10"><button class="row-btn" style="min-height:52px;justify-content:center;font-weight:700" data-a="applyCode">Anvend</button></div><div class="msg" role="alert"></div></div>` : S.coupon ? `<button class="link" style="align-self:flex-start" data-a="rmCode">Fjern rabatkode</button>` : `<button class="link" style="align-self:flex-start" data-a="openCode">Har du en rabatkode?</button>`}
       <div class="field" data-f="terms"><label class="check" style="font-weight:400"><input type="checkbox" id="terms" ${S.f.terms ? 'checked' : ''}><span>Jeg accepterer <a href="#" data-a="noop">handelsbetingelserne</a> og <a href="#" data-a="noop">privatlivspolitikken</a>.</span></label><div class="msg" role="alert"></div></div>
-      <button class="link" style="align-self:flex-start;min-height:44px;color:var(--muted);font-size:14px" data-a="noop">Spørgsmål? Se FAQ</button>`;
+      <button class="link faq-m" style="align-self:flex-start;min-height:44px;color:var(--muted);font-size:14px" data-a="noop">Spørgsmål? Se FAQ</button>`;
   },
   child() {
     const f = S.f, par = S.authed ? ACCT[S.acct].full.split(' ').pop() : f.lastName, n = kidN();
@@ -450,7 +454,7 @@ function footer() {
   if (S.step === 'child') el.innerHTML = `<div class="foot-sum"><span>${kidN() > 1 ? kidN() + ' × ' : ''}Junior</span><b>Betal nu ${kr(t.now)}</b></div><button class="cta" data-a="next">Fortsæt til betaling</button>`;
   if (S.step === 'plan') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>${kr(t.p.price)}${t.monthly ? ' /md · i dag ' + kr(t.now) : ''}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Fortsæt' : 'Vælg en adgang'}</button>`;
   if (S.step === 'you') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${S.login ? 'Log ind og fortsæt' : 'Fortsæt til betaling'}</button>`;
-  if (S.step === 'pay') el.innerHTML = `<button class="cta" data-a="next">${S.payFail ? 'Prøv igen: betal ' : 'Betal '}${kr(t.now)}</button><p class="fine"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sikker betaling. Du vælger MobilePay eller kort på næste skærm.</p>`;
+  if (S.step === 'pay') el.innerHTML = `<button class="cta" data-a="next">${S.payFail ? 'Prøv igen: betal ' : 'Betal '}${kr(t.now)}</button><p class="fine"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sikker betaling. Du vælger MobilePay eller kort på næste skærm.</p><button class="link faq-d" style="color:var(--muted);font-size:13px;min-height:32px" data-a="noop">Spørgsmål? Se FAQ</button>`;
 }
 
 function render() {
