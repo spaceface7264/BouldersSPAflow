@@ -183,10 +183,12 @@ const TIERS = [
   { id: 'student', name: 'Student / Youth', who: '16 til 25 år eller studiekort', price: 379, c: 'var(--student)' },
   { id: 'junior', name: 'Junior', who: 'Under 16 år. Oprettes af forælder eller værge', price: 299, c: 'var(--junior)' }
 ];
-const SINGLE = { id: 'single', name: 'Single Gym', who: 'Klatring i denne hal. Ikke adgang til de andre haller', price: 349, c: 'var(--ok)' };
+// Single Gym is a scope (this gym only), not a tier: it comes as Voksen and Student / Youth.
+const SV = { id: 'sv', name: 'Voksen, Single Gym', short: 'Voksen', who: 'Fra 26 år', price: 349, c: 'var(--adult)', twin: 'voksen' };
+const SS = { id: 'ss', name: 'Student / Youth, Single Gym', short: 'Student / Youth', who: '16 til 25 år eller studiekort', price: 299, c: 'var(--student)', twin: 'student' };
 const FITNESS = { id: 'fitness', name: 'Fitness', who: 'Kun fitnessområdet i denne hal', price: 249, c: 'var(--muted)' };
 // Gym-specific memberships. In the real build this comes from which products BRP has on the business unit.
-const LOCAL = { Aalborg: [SINGLE, FITNESS] };
+const LOCAL = { Aalborg: [SV, SS, FITNESS] };
 const localPlans = () => LOCAL[S.gym] || [];
 const TRY = [
   { id: 'first', name: 'Din første klatretur', who: 'Dagsbillet inkl. lejesko og kalk. Kun for nye klatrere', price: 99, once: true, rec: true },
@@ -201,7 +203,7 @@ const ACCT = {
 };
 const MONTHS = ['januar','februar','marts','april','maj','juni','juli','august','september','oktober','november','december'];
 
-const fresh = () => ({ step: 'gym', gym: null, tab: 'member', plan: 'voksen', boost: false, landing: null, login: false, dupe: false, acct: null, authed: false, confirmed: false, loginFirst: false, kidN: 1, emailDone: false, payWith: 'mobilepay', coupon: false, f: {} });
+const fresh = () => ({ step: 'gym', gym: null, tab: 'member', scope: 'all', plan: 'voksen', boost: false, landing: null, login: false, dupe: false, acct: null, authed: false, confirmed: false, loginFirst: false, kidN: 1, emailDone: false, payWith: 'mobilepay', coupon: false, f: {} });
 let S = fresh();
 try { const d = JSON.parse(localStorage.getItem('joinProto') || 'null'); if (d && d.step && d.step !== 'done') S = Object.assign(fresh(), d); } catch (e) {}
 const save = () => { try { localStorage.setItem('joinProto', JSON.stringify(S)); } catch (e) {} };
@@ -210,7 +212,8 @@ const $ = (s, el = document) => el.querySelector(s);
 const half = n => Math.round(n * 2) / 2;
 const kr = n => (Number.isInteger(n) ? n.toLocaleString('da-DK') : n.toLocaleString('da-DK', { minimumFractionDigits: 2 })) + ' kr';
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const allPlans = () => [...TIERS, SINGLE, FITNESS, ...TRY, ...PUNCH];
+const allPlans = () => [...TIERS, SV, SS, FITNESS, ...TRY, ...PUNCH];
+const memberList = () => S.scope === 'gym' && localPlans().length ? localPlans() : TIERS;
 const plan = () => allPlans().find(p => p.id === S.plan);
 
 // Membership: pay rest of this month now. From the 16th, also next month (matches current rule in app.js).
@@ -270,18 +273,18 @@ const V = {
   },
   plan() {
     const tabs = [['member', 'Medlemskab'], ['try', 'Prøv først'], ['punch', 'Klippekort']];
-    let list = S.tab === 'member' ? TIERS : S.tab === 'try' ? TRY : PUNCH;
-    const local = S.tab === 'member' ? localPlans() : [];
+    let list = S.tab === 'member' ? memberList() : S.tab === 'try' ? TRY : PUNCH;
+    const hasLocal = S.tab === 'member' && localPlans().length > 0, gymOnly = hasLocal && S.scope === 'gym';
     const row = p => `<button class="row-btn ${S.plan === p.id ? 'sel' : ''}" data-a="plan" data-v="${p.id}">
-        <span class="radio"></span><span class="grow"><b>${p.c ? `<span class="dot" style="display:inline-block;background:${p.c};margin-right:8px"></span>` : ''}${p.name}</b><small>${p.who}</small></span>
+        <span class="radio"></span><span class="grow"><b>${p.c ? `<span class="dot" style="display:inline-block;background:${p.c};margin-right:8px"></span>` : ''}${p.short || p.name}</b><small>${p.who}</small></span>
         <span class="price">${kr(p.price)}${p.once ? '' : '<small> /md</small>'}</span></button>`;
     const facts = { member: ['Fri adgang til alle haller', 'Ingen oprettelsesgebyr', 'Opsigelse: løbende måned + 1 måned'], try: ['Ingen binding', 'Kan opgraderes til medlemskab bagefter'], punch: ['Adgang til alle haller', 'Kan konverteres til medlemskab senere'] }[S.tab];
     return `<button class="chip" data-a="changeGym">Boulders ${esc(S.gym)} <u>Skift</u></button>
       <div><h1>Vælg din adgang</h1><p class="sub">${S.tab === 'member' ? 'Bedst hvis du klatrer mindst én gang om ugen.' : S.tab === 'try' ? 'Ny til klatring? Start her.' : 'Til dig der klatrer en gang imellem.'}</p></div>
       <div class="seg" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${S.tab === k}" data-a="tab" data-v="${k}">${l}</button>`).join('')}</div>
-      <div class="stack">${S.tab === 'member' ? '<div class="label">Alle haller</div>' : ''}${list.map(row).join('')}</div>
-      ${local.length ? `<div class="stack"><div class="label">Kun i Boulders ${esc(S.gym)}</div>${local.map(row).join('')}</div>` : ''}
-      <ul class="facts">${facts.map(f => `<li>${f}</li>`).join('')}</ul>`;
+      ${hasLocal ? `<div class="stack"><div class="label">Hvor vil du klatre?</div><div class="seg" style="grid-template-columns:1fr 1fr" role="tablist"><button role="tab" aria-selected="${!gymOnly}" data-a="scope" data-v="all">Alle haller</button><button role="tab" aria-selected="${gymOnly}" data-a="scope" data-v="gym">Kun ${esc(S.gym)}</button></div></div>` : ''}
+      <div class="stack">${list.map(row).join('')}</div>
+      <ul class="facts">${(gymOnly ? ['Adgang til Boulders ' + esc(S.gym) + '. Ikke de andre haller', 'Ingen oprettelsesgebyr', 'Opsigelse: løbende måned + 1 måned'] : facts).map(f => `<li>${f}</li>`).join('')}</ul>`;
   },
   you() {
     const f = S.f, p = plan(), jr = p && p.id === 'junior';
@@ -415,7 +418,7 @@ function focusFirstBad() { const b = $('.field.bad input'); if (b) { b.focus(); 
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, v = b.dataset.v;
   if (a === 'noop') { e.preventDefault(); return; }
-  if (a === 'gym') { S.gym = v; if ([SINGLE, FITNESS].includes(plan()) && !(LOCAL[v] || []).includes(plan())) S.plan = 'voksen'; b.classList.add('sel'); setTimeout(() => S.landing ? (S.authed ? routeAuthed() : go('you')) : go('plan'), 160); }
+  if (a === 'gym') { S.gym = v; if (!(LOCAL[v] || []).length) { if ([SV, SS, FITNESS].includes(plan())) S.plan = (plan().twin || 'voksen'); S.scope = 'all'; } b.classList.add('sel'); setTimeout(() => S.landing ? (S.authed ? routeAuthed() : go('you')) : go('plan'), 160); }
   if (a === 'locate') { S.near = 'Sydhavn'; render(); const n = $('[data-v="Sydhavn"]'); if (n) n.focus(); }
   if (a === 'changeGym') go('gym');
   if (a === 'loginFirst') { S.login = true; S.plan = null; go('you'); }
@@ -429,7 +432,8 @@ document.addEventListener('click', e => {
   if (a === 'backMember') go('member');
   if (a === 'copyMail') { const done = () => { b.textContent = 'Kopieret'; setTimeout(() => b.textContent = 'Kopiér e-mailadresse', 1800); }; try { navigator.clipboard.writeText('medlem@boulders.dk').then(done, () => { b.textContent = 'Markér adressen ovenfor'; }); } catch (e) { b.textContent = 'Markér adressen ovenfor'; } }
   if (a === 'logout') { S = fresh(); S.plan = 'voksen'; save(); render(); }
-  if (a === 'tab') { S.tab = v; const cur = plan(); const list = v === 'member' ? TIERS.concat(localPlans()) : v === 'try' ? TRY : PUNCH; if (!cur || !list.includes(cur)) S.plan = list.find(p => p.rec).id; save(); render(); }
+  if (a === 'tab') { S.tab = v; const cur = plan(); const list = v === 'member' ? memberList() : v === 'try' ? TRY : PUNCH; if (!cur || !list.includes(cur)) S.plan = (list.find(p => p.rec) || list[0]).id; save(); render(); }
+  if (a === 'scope') { S.scope = v; const cur = plan(), list = memberList(); const twin = cur && (list.find(x => x.twin === cur.id) || list.find(x => x.id === cur.twin)); S.plan = (twin || list[0]).id; S.boost = false; save(); render(); }
   if (a === 'plan') { S.plan = v; S.boost = false; save(); render(); }
   if (a === 'pw') { const i = $('#password'); i.type = i.type === 'password' ? 'text' : 'password'; b.textContent = i.type === 'password' ? 'Vis' : 'Skjul'; }
   if (a === 'toLogin') { pull(); S.login = true; S.dupe = false; S.f.password = ''; save(); render(); const n = $('#password'); if (n) n.focus(); }
@@ -472,7 +476,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.ma
 // ---------- review notes ----------
 const NOTES = {
   gym: ['Step 1: Home gym', ['<b>One tap moves on.</b> Picking a gym advances straight away. No Next button.', '<b>Search removed.</b> 11 gyms fit in a list grouped by region (CPH, AAR+ODS, AAL).', '<b>Nearest gym on top.</b> One button, uses location. Simulated here (the review page cannot read location).', '<b>Copy answers the worry</b> up front: you can climb in every gym.', '<b>No front page.</b> Step 1 is the front page. People arriving from an ad see their offer and price pinned above the gym list. Try "Arrive from /99kr ad".']],
-  plan: ['Step 2: Access', ['<b>Accordions replaced by three tabs.</b> Prices are visible without opening anything.', '<b>Membership is the default tab, Voksen preselected.</b> Fastest path is two taps. No "mest valgt" badge: the tier follows age and student status, it is not an upsell.', '<b>Fitness and Single Gym sit in their own group, "Kun i Boulders Aalborg",</b> below the all-gym memberships. The group only appears for gyms that sell them, so rolling out to another gym needs no redesign. Pick Aalborg to see it.', '<b>Sticky price bar</b> shows the choice and the button at thumb height.', '<b>Campaigns</b> would sit as a highlighted card on top of the Membership tab when one is live. Nothing shown when none is.']],
+  plan: ['Step 2: Access', ['<b>Accordions replaced by three tabs.</b> Prices are visible without opening anything.', '<b>Membership is the default tab, Voksen preselected.</b> Fastest path is two taps. No "mest valgt" badge: the tier follows age and student status, it is not an upsell.', '<b>Single Gym is a switch, not a membership row.</b> In Aalborg a toggle asks "Alle haller" or "Kun Aalborg". The age tiers stay the same and the prices change. Other gyms never see the toggle. Pick Aalborg to try it.', '<b>Fitness sits under "Kun Aalborg"</b> as its own row.', '<b>Sticky price bar</b> shows the choice and the button at thumb height.', '<b>Campaigns</b> would sit as a highlighted card on top of the Membership tab when one is live. Nothing shown when none is.']],
   you: ['Step 3: You', ['<b>One form for new people, login link on top.</b> Email-first was dropped: the live BRP test showed BRP will not say whether an email has a profile.', '<b>An existing email is caught on submit</b> with a clear message and a one-tap switch to login, email kept. Try an email starting with medlem.', '<b>Silent login check before creating a profile.</b> If the typed email and password match an existing profile, the person is logged in and sent down the member path. Closes the duplicate-profile bug. Try medlem@x.dk with password hemmelig.', '<b>Boost step is gone</b> as a separate screen. It is one optional row on the payment screen.', '<b>Mobile keyboards are set per field:</b> numeric for date, postcode and phone, email keyboard for email, autofill hints on everything.', '<b>Date of birth is three number boxes</b> instead of a calendar picker. Much faster for a birth year.', '<b>City fills from postcode.</b> No city field.', '<b>Button is never disabled.</b> Tapping it shows exactly what is missing and jumps there.', '<b>Junior</b> switches the heading to the parent. The child gets its own short screen next.', '<b>Draft is saved</b> if the page reloads.']],
   pay: ['Step 3: Payment', ['<b>Pay now amount is on the button.</b> No surprise after redirect.', '<b>Rest-of-month maths spelled out</b> in the summary, plus what gets charged monthly after.', '<b>Discount code is tucked behind a link</b> so it does not send people off hunting for codes. Test code: KLATRE10.', '<b>One required checkbox</b> (terms + privacy). Marketing consent moved to the previous screen as a single optional tick.', '<b>No payment method choice here.</b> MobilePay and card are picked in the payment window, where both already work. One less decision.']],
   child: ['Junior: the child', ['<b>One screen, three fields:</b> the child\'s name and date of birth. Surname is prefilled from the parent.', '<b>Same screen for every parent.</b> New parents reach it after their own details. Members reach it right after login, so a member adding a child types three fields and pays.', '<b>Parent pays, child gets the membership.</b> The note says so in plain words, and the payment screen reads "Junior til [name]".', '<b>Tilføj et barn mere.</b> Up to five children in one go, each with its own block and a Fjern link. Price bar and payment update per child, and the parent pays once.', '<b>Age check.</b> A child who has turned 16 gets a clear message and a link to Student / Youth. Try a 2008 birth year.', '<b>Active members are no longer stopped</b> when they pick Junior, and "Tilmeld dit barn" is on the member screen.']],
@@ -498,7 +502,7 @@ function notesHTML(sheet) {
       <li><b>Boost is not its own step.</b> One optional add-on on the payment screen.</li>
       <li><b>Existing member rules hold.</b> No second membership here. Trial pass and 99 kr are for new climbers only.</li>
       <li><b>Change membership or home gym goes through support.</b></li>
-      <li><b>Fitness and Single Gym</b> are a gym-specific group under Medlemskab.</li></ul></div>
+      <li><b>Single Gym</b> is an "Alle haller / Kun denne hal" switch on the Medlemskab tab, with Voksen and Student / Youth under each.</li></ul></div>
     <div class="stack q"><div class="label">Still open</div><ul>
       <li><b>Campaigns.</b> My default: a highlighted card on top of the Medlemskab tab when one is live, nothing when none is.</li></ul></div>
     <p>Gym names, prices, the add-on and the discount code are placeholders. Real values come from BRP. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 8 fields, 1 required checkbox.</p>`;
@@ -509,7 +513,7 @@ $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('#sh
 function scenario(v) {
   S = fresh(); $('#sheet').hidden = true;
   if (v === '99') { S.landing = '99kr'; S.plan = 'first'; S.tab = 'try'; }
-  if (v === 'aal') { S.gym = 'Aalborg'; S.plan = 'single'; S.step = 'plan'; }
+  if (v === 'aal') { S.gym = 'Aalborg'; S.scope = 'gym'; S.plan = 'sv'; S.step = 'plan'; }
   if (v === 'junior') { S.gym = 'Valby'; S.plan = 'junior'; S.f.email = 'foraelder@eksempel.dk'; S.step = 'you'; }
   const login = (acct, mail) => { S.acct = acct; S.login = true; S.f.email = mail; S.f.password = 'hemmelig'; S.step = 'you'; };
   if (v === 'active') { S.gym = 'Sydhavn'; S.plan = 'voksen'; login('active', 'medlem@eksempel.dk'); }
