@@ -231,6 +231,7 @@ function go(step) { S.step = step; save(); render(); $('#view').scrollTop = 0; }
 function back() {
   if (S.step === 'child') return go(!S.authed ? 'you' : S.acct === 'former' ? 'member' : 'plan');
   if (S.step === 'pay' && isJr()) return go('child');
+  if (S.step === 'support') return go('member');
   if (S.step === 'member') return go(S.gym && !S.landing ? 'plan' : 'gym');
   if (S.step === 'pay' && S.authed) return go(S.landing ? 'gym' : 'plan');
   const i = ORDER.indexOf(S.step);
@@ -332,13 +333,22 @@ const V = {
     const out = `<button class="link" style="align-self:flex-start;min-height:44px" data-a="logout">Log ud</button>`;
     if (c === 'already') return `<div><h1>Du er allerede medlem, ${A.name}</h1><p class="sub">Dit medlemskab er aktivt, så du skal ikke oprette et nyt.</p></div>
       <div class="sum"><div class="ln"><span><b>${A.plan}</b></span><span style="color:var(--ok);font-weight:700">Aktivt</span></div><div class="ln mut"><span>Hjemmehal</span><span>Boulders ${A.gym}</span></div><div class="ln mut"><span>Medlemsnr.</span><span>${A.no}</span></div></div>
-      <div class="stack"><div class="label">Hvad vil du?</div>${act('pickJunior', 'Tilmeld dit barn', 'Junior-medlemskab til børn under 16 år')}${punch}${act('noop', 'Skift medlemskab eller hjemmehal', 'Åbner Mit Boulders')}${act('noop', 'Åbn Boulders-appen', 'Din QR-kode og dine bookinger')}</div>${out}`;
+      <div class="stack"><div class="label">Hvad vil du?</div>${act('pickJunior', 'Tilmeld dit barn', 'Junior-medlemskab til børn under 16 år')}${punch}${act('support', 'Skift medlemskab eller hjemmehal', 'Vores support klarer det for dig')}${act('noop', 'Åbn Boulders-appen', 'Din QR-kode og dine bookinger')}</div>${out}`;
     if (c === 'blocked') return `<div><h1>Det tilbud er kun for nye klatrere</h1><p class="sub">${p.name} kan kun købes første gang. Du har klatret hos os før, ${A.name}, så her er det der passer til dig.</p></div>
       <div class="stack">${S.acct === 'former' ? act('pickMember', 'Bliv medlem igen', 'Fri adgang til alle haller. Ingen oprettelsesgebyr') : ''}${act('pickJunior', 'Tilmeld dit barn', 'Junior-medlemskab til børn under 16 år')}${punch}${S.acct === 'active' ? act('noop', 'Åbn Boulders-appen', 'Dit medlemskab er aktivt') : ''}</div>${out}`;
     return `<div><h1>Velkommen tilbage, ${A.name}</h1><p class="sub">Vi har dine oplysninger. Tjek at de stadig passer.</p></div>
       <div class="sum"><div class="ln"><span class="mut" style="color:var(--muted)">Navn</span><span>${A.full}</span></div><div class="ln"><span style="color:var(--muted)">E-mail</span><span>${esc(S.f.email)}</span></div><div class="ln"><span style="color:var(--muted)">Mobil</span><span>${A.phone}</span></div><div class="ln"><span style="color:var(--muted)">Adresse</span><span>${A.addr}</span></div></div>
       <button class="link" style="align-self:flex-start;min-height:44px" data-a="noop">Ret oplysninger</button>
       <div class="note">Dit nye køb lægges på din eksisterende profil, medlemsnr. <b>${A.no}</b>. Du beholder din historik og dit login til appen.</div>${out}`;
+  },
+  support() {
+    const A = ACCT[S.acct];
+    return `<div><h1>Skift medlemskab eller hjemmehal</h1><p class="sub">Det klarer vores support for dig. Skriv hvad du vil ændre, så ordner vi resten.</p></div>
+      <div class="sum"><div class="ln"><span style="color:var(--muted)">Skriv til</span><span style="user-select:all;font-weight:700">medlem@boulders.dk</span></div>
+        <div class="ln"><span style="color:var(--muted)">Dit medlemsnr.</span><span style="user-select:all">${A.no}</span></div></div>
+      <button class="cta" data-a="copyMail">Kopiér e-mailadresse</button>
+      <ul class="facts"><li>Skriv dit medlemsnummer i mailen</li><li>Fortæl hvilket medlemskab eller hvilken hal du vil skifte til</li><li>Ændringen gælder fra næste betalingsperiode</li></ul>
+      <button class="link" style="align-self:flex-start;min-height:44px" data-a="backMember">Tilbage til din profil</button>`;
   },
   done() {
     const p = plan();
@@ -350,7 +360,7 @@ const V = {
 
 function footer() {
   const el = $('#foot'), t = totals();
-  if (S.step === 'gym' || S.step === 'done' || (S.step === 'member' && mcase() !== 'welcome')) { el.hidden = true; return; }
+  if (S.step === 'gym' || S.step === 'done' || S.step === 'support' || (S.step === 'member' && mcase() !== 'welcome')) { el.hidden = true; return; }
   el.hidden = false;
   if (S.step === 'member') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Det passer, fortsæt til betaling' : 'Vælg adgang'}</button>`;
   if (S.step === 'child') el.innerHTML = `<div class="foot-sum"><span>${kidN() > 1 ? kidN() + ' × ' : ''}Junior</span><b>Betal nu ${kr(t.now)}</b></div><button class="cta" data-a="next">Fortsæt til betaling</button>`;
@@ -361,9 +371,9 @@ function footer() {
 
 function render() {
   $('#view').innerHTML = V[S.step]();
-  const i = { gym: 0, plan: 1, you: 2, member: 2, child: 2, pay: 2, done: 3 }[S.step];
+  const i = { gym: 0, plan: 1, you: 2, member: 2, support: 2, child: 2, pay: 2, done: 3 }[S.step];
   [...$('#bar').children].forEach((b, n) => b.classList.toggle('on', n <= i - (S.step === 'done' ? 1 : 0)));
-  $('#stepMeta').textContent = S.step === 'done' ? '' : (S.step === 'member' ? 'Din profil' : S.step === 'child' ? 'Barn' : ['Hal', 'Adgang', 'Dig', 'Betaling'][ORDER.indexOf(S.step)]) + ' · ' + Math.min(i + 1, 3) + '/3';
+  $('#stepMeta').textContent = S.step === 'done' ? '' : (S.step === 'member' ? 'Din profil' : S.step === 'support' ? 'Support' : S.step === 'child' ? 'Barn' : ['Hal', 'Adgang', 'Dig', 'Betaling'][ORDER.indexOf(S.step)]) + ' · ' + Math.min(i + 1, 3) + '/3';
   $('#back').hidden = S.step === 'gym' || S.step === 'done';
   footer(); notes();
 }
@@ -409,6 +419,9 @@ document.addEventListener('click', e => {
   if (a === 'addKid') { pull(); S.kidN = kidN() + 1; save(); render(); const n = $('#k' + (S.kidN - 1) + 'first'); if (n) { n.focus(); n.scrollIntoView({ block: 'center' }); } }
   if (a === 'rmKid') { pull(); const keys = ['first', 'last', 'D', 'M', 'Y']; for (let i = +v; i < kidN(); i++) keys.forEach(k => S.f['k' + i + k] = S.f['k' + (i + 1) + k] || ''); S.kidN = kidN() - 1; save(); render(); }
   if (a === 'pickStudent') { pull(); S.plan = 'student'; S.tab = 'member'; go('plan'); }
+  if (a === 'support') go('support');
+  if (a === 'backMember') go('member');
+  if (a === 'copyMail') { const done = () => { b.textContent = 'Kopieret'; setTimeout(() => b.textContent = 'Kopiér e-mailadresse', 1800); }; try { navigator.clipboard.writeText('medlem@boulders.dk').then(done, () => { b.textContent = 'Markér adressen ovenfor'; }); } catch (e) { b.textContent = 'Markér adressen ovenfor'; } }
   if (a === 'logout') { S = fresh(); S.plan = 'voksen'; save(); render(); }
   if (a === 'tab') { S.tab = v; const cur = plan(); const list = v === 'member' ? TIERS.concat([SINGLE]) : v === 'try' ? TRY : PUNCH; if (!cur || !list.includes(cur)) S.plan = list.find(p => p.rec).id; save(); render(); }
   if (a === 'plan') { S.plan = v; S.boost = false; save(); render(); }
@@ -458,7 +471,8 @@ const NOTES = {
   you: ['Step 3: You', ['<b>Email first.</b> Existing members get a password field only. New people get the form. No more login vs create toggle.', '<b>Boost step is gone</b> as a separate screen. It is one optional row on the payment screen.', '<b>Mobile keyboards are set per field:</b> numeric for date, postcode and phone, email keyboard for email, autofill hints on everything.', '<b>Date of birth is three number boxes</b> instead of a calendar picker. Much faster for a birth year.', '<b>City fills from postcode.</b> No city field.', '<b>Button is never disabled.</b> Tapping it shows exactly what is missing and jumps there.', '<b>Junior</b> switches the heading to the parent. The child gets its own short screen next.', '<b>Draft is saved</b> if the page reloads.']],
   pay: ['Step 3: Payment', ['<b>Pay now amount is on the button.</b> No surprise after redirect.', '<b>Rest-of-month maths spelled out</b> in the summary, plus what gets charged monthly after.', '<b>Discount code is tucked behind a link</b> so it does not send people off hunting for codes. Test code: KLATRE10.', '<b>One required checkbox</b> (terms + privacy). Marketing consent moved to the previous screen as a single optional tick.', '<b>MobilePay first.</b>']],
   child: ['Junior: the child', ['<b>One screen, three fields:</b> the child\'s name and date of birth. Surname is prefilled from the parent.', '<b>Same screen for every parent.</b> New parents reach it after their own details. Members reach it right after login, so a member adding a child types three fields and pays.', '<b>Parent pays, child gets the membership.</b> The note says so in plain words, and the payment screen reads "Junior til [name]".', '<b>Tilføj et barn mere.</b> Up to five children in one go, each with its own block and a Fjern link. Price bar and payment update per child, and the parent pays once.', '<b>Age check.</b> A child who has turned 16 gets a clear message and a link to Student / Youth. Try a 2008 birth year.', '<b>Active members are no longer stopped</b> when they pick Junior, and "Tilmeld dit barn" is on the member screen.']],
-  member: ['Existing profile', ['<b>New: what happens after login depends on who you are.</b> Today everyone is pushed through the same purchase.', '<b>Active member choosing a membership</b> is stopped before payment and shown what they have, with klippekort and Mit Boulders as the ways forward. No double membership.', '<b>Active member buying klippekort</b> skips this screen and goes straight to payment, on the same member number. Fixes the new-customer-number problem.', '<b>Former member</b> sees saved details to confirm, then pays. Zero typing.', '<b>99 kr ticket and trial pass</b> are blocked for anyone who has climbed before, with the right alternative offered. Same pattern can replace the campaign rejection modal.', '<b>Login from step 1.</b> "Har du allerede en profil?" lets members skip gym and plan.']],
+  member: ['Existing profile', ['<b>New: what happens after login depends on who you are.</b> Today everyone is pushed through the same purchase.', '<b>Active member choosing a membership</b> is stopped before payment and shown what they have. Ways forward: add a child, klippekort, or support for changing membership or home gym. No double membership.', '<b>Active member buying klippekort</b> skips this screen and goes straight to payment, on the same member number. Fixes the new-customer-number problem.', '<b>Former member</b> sees saved details to confirm, then pays. Zero typing.', '<b>99 kr ticket and trial pass</b> are blocked for anyone who has climbed before, with the right alternative offered. Same pattern can replace the campaign rejection modal.', '<b>Login from step 1.</b> "Har du allerede en profil?" lets members skip gym and plan.']],
+  support: ['Change membership: support', ['<b>Goes through support, not self-service.</b> BRP has no API for changing membership or home gym.', '<b>One job on the screen:</b> the address, the member number to include, and what to write. Fewer back-and-forth mails for support.', '<b>In the real build</b> the button opens the mail app with subject and member number filled in. Here it copies the address, because the review page cannot open mail apps.', '<b>"Next payment period"</b> is my wording. Check it matches how support actually handles changes.']],
   done: ['Confirmation', ['<b>Three next steps and one button.</b> Order details, invite-a-friend and video can live below the fold as today.']]
 };
 function notesHTML(sheet) {
@@ -473,7 +487,7 @@ function notesHTML(sheet) {
       <li><b>Active membership check: supported.</b> <code>GET /customers/{id}/subscriptions</code> after login lists what the person pays for or uses.</li>
       <li><b>Email lookup before login: no endpoint.</b> Best candidate is <code>POST /services/validate/customers</code>, which may answer EMAIL_ALREADY_EXISTS. Needs a live test. Fallback is the "Har du allerede en profil? Log ind" link.</li>
       <li><b>MobilePay: not in the spec.</b> The live code already maps MobilePay to payment method 3. Confirm with a live call to the gym's payment methods.</li>
-      <li><b>Change membership or home gym: not in the API.</b> Only freeze and terminate exist, so "Skift medlemskab eller hjemmehal" has to point at staff or a form.</li></ul></div>
+      <li><b>Change membership or home gym: goes through support.</b> BRP has no API for it (only freeze and terminate), so the member screen sends people to medlem@boulders.dk.</li></ul></div>
     <div class="stack q"><div class="label">Still your call</div><ul>
       <li><b>Existing member rules.</b> My defaults: no second membership here, and trial pass plus 99 kr are new climbers only.</li>
       <li><b>Boost.</b> OK to drop it as a step and keep one add-on on the payment screen?</li>
