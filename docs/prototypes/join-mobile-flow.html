@@ -1,0 +1,501 @@
+<title>Join Flow Mobile Prototype</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;0,800;1,800&display=swap">
+<style>
+/* Layout: one phone-sized app column (full screen on a phone, framed on desktop) with a review rail beside it. Single dark look, matching the shipped join app. */
+:root {
+  color-scheme: dark;
+  --bg: #0f0f12;
+  --surface: #1a1a1f;
+  --surface-2: #24242b;
+  --line: #34343e;
+  --text: #f5f3f7;
+  --muted: #a39fad;
+  --accent: #ff00ff;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(255, 0, 255, 0.12);
+  --ok: #34d399;
+  --err: #ff7a7a;
+  --student: #3b83f6;
+  --junior: #ffa500;
+  --adult: #a856f7;
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --r: 14px;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 16px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.stage { height: 100%; display: flex; justify-content: center; gap: 40px; }
+.phone { width: 100%; max-width: 430px; height: 100%; display: flex; flex-direction: column; background: var(--surface); min-width: 0; }
+.rail { display: none; }
+
+/* header */
+.top { padding-block: 12px 10px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--line); }
+.top-row { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.icon-btn { width: 44px; height: 44px; margin-left: -10px; border: 0; background: none; border-radius: 50%; display: grid; place-items: center; }
+.icon-btn:hover { background: var(--surface-2); }
+.brand { font-weight: 800; font-style: italic; letter-spacing: 0.04em; font-size: 18px; }
+.brand span { color: var(--accent); }
+.top-meta { margin-left: auto; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.notes-btn { white-space: nowrap; }
+.notes-btn { border: 1px solid var(--line); background: var(--surface-2); border-radius: 999px; padding: 8px 12px; font-size: 13px; font-weight: 600; min-height: 36px; }
+.bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.bar i { height: 4px; border-radius: 4px; background: var(--line); }
+.bar i.on { background: var(--accent); }
+
+/* body */
+.scroll { flex: 1; overflow-y: auto; min-height: 0; padding-block: 20px 28px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 18px; overscroll-behavior: contain; }
+h1 { font-size: 26px; line-height: 1.15; font-weight: 800; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin: 6px 0 0; font-size: 15px; }
+.label { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+
+.row-btn { width: 100%; min-height: 60px; text-align: left; display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface-2); border: 1.5px solid transparent; border-radius: var(--r); }
+.row-btn:hover { border-color: var(--line); }
+.row-btn.sel { border-color: var(--accent); background: var(--accent-soft); }
+.row-btn .grow { flex: 1; min-width: 0; }
+.row-btn b { display: block; font-weight: 700; }
+.row-btn small { color: var(--muted); font-size: 13.5px; display: block; }
+.price { text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.price small { font-weight: 500; }
+.radio { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); flex: none; display: grid; place-items: center; }
+.sel .radio { border-color: var(--accent); }
+.sel .radio::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.tag { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; padding: 2px 7px; border-radius: 6px; background: var(--accent); color: var(--accent-ink); margin-left: 6px; vertical-align: 2px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+
+.locate { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; border-radius: var(--r); border: 1.5px dashed var(--line); background: none; font-weight: 600; width: 100%; }
+.locate:hover { border-color: var(--accent); }
+
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--surface-2); border-radius: 12px; padding: 4px; gap: 4px; }
+.seg button { border: 0; background: none; min-height: 44px; border-radius: 9px; font-weight: 600; font-size: 14.5px; color: var(--muted); }
+.seg button[aria-selected="true"] { background: var(--text); color: #121216; }
+
+.chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: none; border-radius: 999px; padding: 8px 12px; font-size: 14px; min-height: 40px; align-self: flex-start; }
+.chip u { color: var(--accent); text-decoration: none; font-weight: 600; }
+.facts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); }
+.facts li { display: flex; gap: 8px; }
+.facts li::before { content: "✓"; color: var(--ok); font-weight: 700; }
+
+/* form */
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field label { font-size: 14px; font-weight: 600; }
+.field input, .field select { width: 100%; min-height: 52px; padding: 0 14px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--bg); font-size: 16px; }
+.field input:focus { border-color: var(--accent); outline: none; }
+.field.bad input { border-color: var(--err); }
+.field .msg { font-size: 13px; color: var(--err); min-height: 0; }
+.field .hint { font-size: 13px; color: var(--muted); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dob { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 8px; }
+.phone-in { display: grid; grid-template-columns: 92px 1fr; gap: 8px; }
+.pw { position: relative; }
+.pw button { position: absolute; right: 4px; top: 4px; height: 44px; padding: 0 12px; border: 0; background: none; font-size: 13px; font-weight: 600; color: var(--muted); }
+.check { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; color: var(--muted); min-height: 44px; }
+.check input { width: 22px; height: 22px; accent-color: var(--accent); flex: none; margin: 1px 0 0; }
+.check a, .link { color: var(--text); text-decoration: underline; text-underline-offset: 3px; background: none; border: 0; padding: 0; font-size: inherit; }
+.note { background: var(--surface-2); border-radius: var(--r); padding: 12px 14px; font-size: 14px; color: var(--muted); }
+.note b { color: var(--text); }
+
+/* summary */
+.sum { background: var(--surface-2); border-radius: var(--r); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.sum .ln { display: flex; justify-content: space-between; gap: 12px; font-size: 14.5px; }
+.sum .ln span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sum .ln.mut { color: var(--muted); }
+.sum .ln.tot { font-weight: 800; font-size: 18px; border-top: 1px solid var(--line); padding-top: 10px; }
+.pay-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pay-opts .row-btn { min-height: 56px; justify-content: center; font-weight: 700; }
+
+/* footer cta */
+.foot { border-top: 1px solid var(--line); background: var(--surface); padding-block: 12px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 8px; }
+.foot-sum { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; color: var(--muted); }
+.foot-sum b { color: var(--text); font-variant-numeric: tabular-nums; }
+.cta { width: 100%; min-height: 56px; border: 0; border-radius: var(--r); background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 17px; letter-spacing: 0.01em; }
+.cta:active { transform: translateY(1px); }
+.fine { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
+
+.done-mark { width: 64px; height: 64px; border-radius: 50%; background: var(--accent); display: grid; place-items: center; font-size: 30px; font-weight: 800; }
+ol.next { margin: 0; padding: 0; list-style: none; counter-reset: n; display: flex; flex-direction: column; gap: 10px; }
+ol.next li { counter-increment: n; display: flex; gap: 12px; background: var(--surface-2); border-radius: var(--r); padding: 12px 14px; font-size: 14.5px; }
+ol.next li::before { content: counter(n); width: 26px; height: 26px; border-radius: 50%; background: var(--text); color: #121216; font-weight: 800; display: grid; place-items: center; flex: none; font-size: 13px; }
+
+/* review rail */
+.rail-inner { display: flex; flex-direction: column; gap: 18px; }
+.rail h2 { font-size: 20px; margin: 0; font-weight: 800; }
+.rail p { margin: 0; color: var(--muted); font-size: 14.5px; max-width: 60ch; }
+.rail ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14.5px; max-width: 62ch; }
+.rail li b { color: var(--text); }
+.rail li { color: var(--muted); }
+.rail .scn { display: flex; flex-wrap: wrap; gap: 8px; }
+.rail .scn button { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 9px 12px; font-size: 13.5px; font-weight: 600; min-height: 40px; }
+.rail .scn button:hover { border-color: var(--accent); }
+.rail .q { border-left: 3px solid var(--junior); padding-left: 12px; }
+.rail code { font-size: 12.5px; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; color: var(--text); }
+
+.sheet { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,0.6); display: flex; align-items: flex-end; }
+.sheet .rail-inner { background: var(--surface); width: 100%; max-height: 82%; overflow-y: auto; border-radius: 20px 20px 0 0; padding-block: 20px calc(24px + env(safe-area-inset-bottom, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+@media (min-width: 900px) {
+  .stage { padding-block: 28px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); align-items: flex-start; }
+  .phone { width: 400px; flex: none; height: min(100%, 840px); border-radius: 32px; border: 1px solid var(--line); overflow: hidden; box-shadow: 0 30px 80px rgba(0,0,0,0.5); }
+  .rail { display: block; flex: 1; max-width: 560px; min-width: 0; height: 100%; overflow-y: auto; padding-top: 12px; }
+  .notes-btn { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .scroll > * { animation: in 0.22s ease both; }
+  @keyframes in { from { transform: translateY(6px); opacity: 0.4; } to { transform: none; opacity: 1; } }
+}
+</style>
+
+<div class="stage">
+  <main class="phone" aria-label="Prototype">
+    <header class="top">
+      <div class="top-row">
+        <button class="icon-btn" id="back" aria-label="Tilbage" hidden>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <div class="brand">BOULDERS<span>.</span></div>
+        <div class="top-meta" id="stepMeta"></div>
+        <button class="notes-btn" id="openNotes">Notes</button>
+      </div>
+      <div class="bar" id="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+    </header>
+    <div class="scroll" id="view"></div>
+    <footer class="foot" id="foot" hidden></footer>
+  </main>
+  <aside class="rail" id="rail"><div class="rail-inner" id="railInner"></div></aside>
+</div>
+<div class="sheet" id="sheet" hidden></div>
+
+<script>
+// ---------- sample catalog (placeholder data, real values come from BRP) ----------
+const GYMS = [
+  { r: 'København', items: ['Sydhavn', 'Valby', 'Amager', 'Hvidovre', 'Nørrebro', 'Vanløse'] },
+  { r: 'Aarhus + Odense', items: ['Aarhus City', 'Aarhus Nord', 'Aarhus Syd', 'Odense'] },
+  { r: 'Aalborg', items: ['Aalborg'] }
+];
+const TIERS = [
+  { id: 'voksen', name: 'Voksen', who: 'Fra 26 år', price: 445, c: 'var(--adult)', rec: true },
+  { id: 'student', name: 'Student / Youth', who: '16 til 25 år eller studiekort', price: 379, c: 'var(--student)' },
+  { id: 'junior', name: 'Junior', who: 'Under 16 år. Oprettes af forælder eller værge', price: 299, c: 'var(--junior)' }
+];
+const SINGLE = { id: 'single', name: 'Single Gym', who: 'Kun Boulders Aalborg', price: 349, c: 'var(--ok)' };
+const TRY = [
+  { id: 'first', name: 'Din første klatretur', who: 'Dagsbillet inkl. lejesko og kalk. Kun for nye klatrere', price: 99, once: true, rec: true },
+  { id: 'trial', name: '15 dages prøvekort', who: 'Fri adgang til alle haller i 15 dage. Lejesko inkluderet', price: 399, once: true }
+];
+const PUNCH = [{ id: 'punch', name: '10-klip', who: '1 klip pr. indgang. Kan deles med andre. Gyldigt i 5 år', price: 1100, once: true, rec: true }];
+const BOOST = { name: 'Lejesko hele første måned', price: 99 };
+const POSTAL = { 1050: 'København K', 2200: 'København N', 2300: 'København S', 2450: 'København SV', 2500: 'Valby', 2650: 'Hvidovre', 2720: 'Vanløse', 5000: 'Odense C', 8000: 'Aarhus C', 8200: 'Aarhus N', 8260: 'Viby J', 9000: 'Aalborg' };
+const ACCT = {
+  active: { name: 'Mads', full: 'Mads Jensen', no: '104582', plan: 'Voksen', gym: 'Sydhavn' },
+  former: { name: 'Sofie', full: 'Sofie Holm', no: '98311', phone: '+45 12 34 56 78', addr: 'Testvej 12, 2500 Valby' }
+};
+const MONTHS = ['januar','februar','marts','april','maj','juni','juli','august','september','oktober','november','december'];
+
+const fresh = () => ({ step: 'gym', gym: null, tab: 'member', plan: null, boost: false, landing: null, existing: false, acct: null, authed: false, confirmed: false, loginFirst: false, kidN: 1, emailDone: false, payWith: 'mobilepay', coupon: false, f: {} });
+let S = fresh();
+try { const d = JSON.parse(localStorage.getItem('joinProto') || 'null'); if (d && d.step && d.step !== 'done') S = Object.assign(fresh(), d); } catch (e) {}
+const save = () => { try { localStorage.setItem('joinProto', JSON.stringify(S)); } catch (e) {} };
+
+const $ = (s, el = document) => el.querySelector(s);
+const half = n => Math.round(n * 2) / 2;
+const kr = n => (Number.isInteger(n) ? n.toLocaleString('da-DK') : n.toLocaleString('da-DK', { minimumFractionDigits: 2 })) + ' kr';
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const allPlans = () => [...TIERS, SINGLE, ...TRY, ...PUNCH];
+const plan = () => allPlans().find(p => p.id === S.plan);
+
+// Membership: pay rest of this month now. From the 16th, also next month (matches current rule in app.js).
+function totals() {
+  const p = plan(); if (!p) return null;
+  const P = p.price * (p.id === 'junior' ? (S.kidN || 1) : 1);
+  const lines = []; let now = 0;
+  if (p.once) { lines.push([p.name, P]); now = P; }
+  else {
+    const t = new Date(), n = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate(), d = t.getDate();
+    const rest = half(P * (n - d + 1) / n);
+    lines.push(['Resten af ' + MONTHS[t.getMonth()], rest]); now = rest;
+    if (d >= 16) { lines.push([MONTHS[(t.getMonth() + 1) % 12][0].toUpperCase() + MONTHS[(t.getMonth() + 1) % 12].slice(1), P]); now += P; }
+  }
+  if (S.boost) { lines.push([BOOST.name, BOOST.price]); now += BOOST.price; }
+  let disc = 0; if (S.coupon) { disc = half(now * 0.1); now -= disc; }
+  return { lines, disc, now, monthly: p.once ? null : P, p };
+}
+
+// ---------- screens ----------
+const ORDER = ['gym', 'plan', 'you', 'pay'];
+function go(step) { S.step = step; save(); render(); $('#view').scrollTop = 0; }
+function back() {
+  if (S.step === 'child') return go(!S.authed ? 'you' : S.acct === 'former' ? 'member' : 'plan');
+  if (S.step === 'pay' && isJr()) return go('child');
+  if (S.step === 'member') return go(S.gym && !S.landing ? 'plan' : 'gym');
+  if (S.step === 'pay' && S.authed) return go(S.landing ? 'gym' : 'plan');
+  const i = ORDER.indexOf(S.step);
+  let prev = ORDER[i - 1];
+  if (prev === 'plan' && S.landing) prev = 'gym';
+  if (prev) go(prev);
+}
+
+// Logged-in routing: 'ok' goes straight to pay, the rest land on the profile screen.
+function mcase() {
+  const p = plan();
+  if (p && TRY.includes(p)) return 'blocked';
+  if (S.acct === 'active') return p && (p.id === 'punch' || p.id === 'junior') ? 'ok' : 'already';
+  return 'welcome';
+}
+const isJr = () => { const p = plan(); return !!p && p.id === 'junior'; };
+const kidN = () => S.kidN || 1;
+const kidNames = () => { const n = Array.from({ length: kidN() }, (_, i) => esc(S.f['k' + i + 'first'] || 'barn ' + (i + 1))); return n.length > 1 ? n.slice(0, -1).join(', ') + ' og ' + n[n.length - 1] : n[0]; };
+const jrLabel = () => (kidN() > 1 ? kidN() + ' × ' : '') + 'Junior til ' + kidNames();
+const toPay = () => go(isJr() ? 'child' : 'pay'); // Junior always passes the child screen first
+function routeAuthed() { const c = mcase(); (c === 'ok' || (c === 'welcome' && S.confirmed && plan())) ? toPay() : go('member'); }
+
+const V = {
+  gym() {
+    return `<div><h1>Hvor vil du klatre?</h1><p class="sub">Vælg din hjemmehal. Du kan altid klatre i alle vores haller.</p></div>
+      <button class="locate" data-a="locate"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>Find nærmeste hal</button>
+      ${GYMS.map(g => `<div class="stack"><div class="label">${g.r}</div>${g.items.map(n => `
+        <button class="row-btn ${S.gym === n ? 'sel' : ''}" data-a="gym" data-v="${n}"><span class="grow"><b>Boulders ${n}</b>${S.near === n ? '<small>Nærmest dig</small>' : ''}</span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)"><path d="m9 18 6-6-6-6"/></svg></button>`).join('')}</div>`).join('')}
+      ${S.authed ? '' : '<button class="link" style="align-self:center;min-height:44px" data-a="loginFirst">Har du allerede en profil? Log ind</button>'}`;
+  },
+  plan() {
+    const tabs = [['member', 'Medlemskab'], ['try', 'Prøv først'], ['punch', 'Klippekort']];
+    let list = S.tab === 'member' ? TIERS.concat(S.gym === 'Aalborg' ? [SINGLE] : []) : S.tab === 'try' ? TRY : PUNCH;
+    const facts = { member: ['Fri adgang til alle haller', 'Ingen oprettelsesgebyr', 'Opsigelse: løbende måned + 1 måned'], try: ['Ingen binding', 'Kan opgraderes til medlemskab bagefter'], punch: ['Adgang til alle haller', 'Kan konverteres til medlemskab senere'] }[S.tab];
+    return `<button class="chip" data-a="changeGym">Boulders ${esc(S.gym)} <u>Skift</u></button>
+      <div><h1>Vælg din adgang</h1><p class="sub">${S.tab === 'member' ? 'Bedst hvis du klatrer mindst én gang om ugen.' : S.tab === 'try' ? 'Ny til klatring? Start her.' : 'Til dig der klatrer en gang imellem.'}</p></div>
+      <div class="seg" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${S.tab === k}" data-a="tab" data-v="${k}">${l}</button>`).join('')}</div>
+      <div class="stack">${list.map(p => `<button class="row-btn ${S.plan === p.id ? 'sel' : ''}" data-a="plan" data-v="${p.id}">
+        <span class="radio"></span><span class="grow"><b>${p.c ? `<span class="dot" style="display:inline-block;background:${p.c};margin-right:8px"></span>` : ''}${p.name}${p.rec ? '<span class="tag">Mest valgt</span>' : ''}</b><small>${p.who}</small></span>
+        <span class="price">${kr(p.price)}${p.once ? '' : '<small> /md</small>'}</span></button>`).join('')}</div>
+      <ul class="facts">${facts.map(f => `<li>${f}</li>`).join('')}</ul>`;
+  },
+  you() {
+    const f = S.f, p = plan(), jr = p && p.id === 'junior';
+    const inp = (id, label, attrs, extra = '') => `<div class="field" data-f="${id}"><label for="${id}">${label}</label><input id="${id}" value="${esc(f[id])}" ${attrs}>${extra}<div class="msg" role="alert"></div></div>`;
+    const email = inp('email', 'E-mail', 'type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="dig@eksempel.dk"');
+    if (!S.emailDone) return `<div><h1>${S.loginFirst ? 'Log ind' : 'Hvad er din e-mail?'}</h1><p class="sub">${S.loginFirst ? 'Skriv den e-mail du bruger hos Boulders.' : 'Vi tjekker om du allerede har en profil, så du ikke skal taste alt igen.'}</p></div>${email}
+      <div class="note">Prototype: start mailen med <b>medlem</b> (aktivt medlem) eller <b>tidligere</b> (tidligere medlem) for at teste eksisterende profil.</div>`;
+    if (S.existing) return `<div><h1>Velkommen tilbage</h1><p class="sub">Log ind som ${esc(f.email)} for at fortsætte.</p></div>
+      <div class="field" data-f="password"><label for="password">Adgangskode</label><div class="pw"><input id="password" type="password" autocomplete="current-password" value="${esc(f.password)}"><button type="button" data-a="pw">Vis</button></div><div class="msg" role="alert"></div></div>
+      <button class="link" style="align-self:flex-start" data-a="noop">Glemt adgangskode?</button>
+      <button class="link" style="align-self:flex-start" data-a="otherEmail">Brug en anden e-mail</button>`;
+    return `<div><h1>${jr ? 'Om dig som forælder' : 'Lidt om dig'}</h1><p class="sub">${jr ? 'Junior oprettes af en forælder eller værge. Barnet kommer på næste skærm.<br>' : ''}${esc(f.email)} · <button class="link" data-a="otherEmail">Ret</button></p></div>
+      <div class="two">${inp('firstName', 'Fornavn', 'autocomplete="given-name" autocapitalize="words"')}${inp('lastName', 'Efternavn', 'autocomplete="family-name" autocapitalize="words"')}</div>
+      <div class="field" data-f="dob"><label for="dobD">Fødselsdato</label><div class="dob">
+        <input id="dobD" inputmode="numeric" maxlength="2" placeholder="DD" autocomplete="bday-day" value="${esc(f.dobD)}"><input id="dobM" inputmode="numeric" maxlength="2" placeholder="MM" autocomplete="bday-month" aria-label="Måned" value="${esc(f.dobM)}"><input id="dobY" inputmode="numeric" maxlength="4" placeholder="ÅÅÅÅ" autocomplete="bday-year" aria-label="År" value="${esc(f.dobY)}"></div><div class="msg" role="alert"></div></div>
+      <div class="field" data-f="phone"><label for="phone">Mobilnummer</label><div class="phone-in"><select id="cc" aria-label="Landekode"><option>+45</option><option>+46</option><option>+47</option><option>+49</option></select><input id="phone" type="tel" inputmode="tel" autocomplete="tel-national" value="${esc(f.phone)}"></div><div class="msg" role="alert"></div></div>
+      ${inp('street', 'Vej og husnummer', 'autocomplete="address-line1"')}
+      <div class="field" data-f="zip"><label for="zip">Postnummer</label><input id="zip" inputmode="numeric" maxlength="4" autocomplete="postal-code" value="${esc(f.zip)}"><div class="hint" id="city">${esc(f.city || 'Byen udfyldes automatisk')}</div><div class="msg" role="alert"></div></div>
+      <div class="field" data-f="password"><label for="password">Vælg adgangskode</label><div class="pw"><input id="password" type="password" autocomplete="new-password" value="${esc(f.password)}"><button type="button" data-a="pw">Vis</button></div><div class="hint">Mindst 6 tegn. Bruges også i Boulders-appen.</div><div class="msg" role="alert"></div></div>
+      <label class="check"><input type="checkbox" id="mkt" ${f.mkt ? 'checked' : ''}><span>Ja tak til nyheder og tilbud på mail og sms. Kan altid afmeldes.</span></label>`;
+  },
+  pay() {
+    const t = totals();
+    return `<div><h1>Tjek og betal</h1><p class="sub">Boulders ${esc(S.gym)} · <button class="link" data-a="editPlan">Ret valg</button>${S.authed ? `<br>Købes på din profil, medlemsnr. ${ACCT[S.acct].no}` : ''}</p></div>
+      ${t.monthly && plan().id !== 'junior' ? `<label class="row-btn ${S.boost ? 'sel' : ''}" style="cursor:pointer"><input type="checkbox" id="boost" ${S.boost ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent);flex:none"><span class="grow"><b>${BOOST.name}</b><small>Valgfrit tilkøb</small></span><span class="price">+${kr(BOOST.price)}</span></label>` : ''}
+      <div class="sum" id="sum">
+        <div class="ln"><span><b>${isJr() ? jrLabel() : t.p.name}</b></span><span>${t.monthly ? kr(t.monthly) + ' /md' : ''}</span></div>
+        ${t.lines.map(l => `<div class="ln mut"><span>${l[0]}</span><span>${kr(l[1])}</span></div>`).join('')}
+        ${t.disc ? `<div class="ln" style="color:var(--ok)"><span>Rabatkode KLATRE10</span><span>-${kr(t.disc)}</span></div>` : ''}
+        <div class="ln tot"><span>Betal nu</span><span>${kr(t.now)}</span></div>
+        ${t.monthly ? `<div class="ln mut"><span>Derefter ${kr(t.monthly)} pr. måned, trækkes automatisk den 1.</span><span></span></div>` : ''}
+      </div>
+      ${S.couponOpen && !S.coupon ? `<div class="field"><label for="code">Rabatkode</label><div class="phone-in" style="grid-template-columns:1fr 110px"><input id="code" autocapitalize="characters" placeholder="Prøv KLATRE10"><button class="row-btn" style="min-height:52px;justify-content:center;font-weight:700" data-a="applyCode">Anvend</button></div><div class="msg" role="alert"></div></div>` : S.coupon ? `<button class="link" style="align-self:flex-start" data-a="rmCode">Fjern rabatkode</button>` : `<button class="link" style="align-self:flex-start" data-a="openCode">Har du en rabatkode?</button>`}
+      <div class="stack"><div class="label">Betalingsmetode</div><div class="pay-opts">
+        <button class="row-btn ${S.payWith === 'mobilepay' ? 'sel' : ''}" data-a="payWith" data-v="mobilepay">MobilePay</button>
+        <button class="row-btn ${S.payWith === 'card' ? 'sel' : ''}" data-a="payWith" data-v="card">Kort</button></div></div>
+      <div class="field" data-f="terms"><label class="check" style="font-weight:400"><input type="checkbox" id="terms" ${S.f.terms ? 'checked' : ''}><span>Jeg accepterer <a href="#" data-a="noop">handelsbetingelserne</a> og <a href="#" data-a="noop">privatlivspolitikken</a>.</span></label><div class="msg" role="alert"></div></div>`;
+  },
+  child() {
+    const f = S.f, par = S.authed ? ACCT[S.acct].full.split(' ').pop() : f.lastName, n = kidN();
+    const inp = (id, label) => `<div class="field" data-f="${id}"><label for="${id}">${label}</label><input id="${id}" value="${esc(f[id])}" autocapitalize="words" autocomplete="off"><div class="msg" role="alert"></div></div>`;
+    const kid = i => { const k = 'k' + i; if (!f[k + 'last'] && par) f[k + 'last'] = par;
+      return `<div class="stack" style="gap:12px">${n > 1 ? `<div style="display:flex;justify-content:space-between;align-items:center;min-height:32px"><span class="label">Barn ${i + 1}</span><button class="link" style="font-size:14px;color:var(--muted)" data-a="rmKid" data-v="${i}">Fjern</button></div>` : ''}
+      <div class="two">${inp(k + 'first', 'Barnets fornavn')}${inp(k + 'last', 'Efternavn')}</div>
+      <div class="field" data-f="${k}dob"><label for="${k}D">Barnets fødselsdato</label><div class="dob">
+        <input id="${k}D" inputmode="numeric" maxlength="2" placeholder="DD" autocomplete="off" value="${esc(f[k + 'D'])}"><input id="${k}M" inputmode="numeric" maxlength="2" placeholder="MM" autocomplete="off" aria-label="Måned" value="${esc(f[k + 'M'])}"><input id="${k}Y" inputmode="numeric" maxlength="4" placeholder="ÅÅÅÅ" autocomplete="off" aria-label="År" value="${esc(f[k + 'Y'])}"></div><div class="msg" role="alert"></div></div></div>`; };
+    return `<div><h1>Hvem skal klatre?</h1><p class="sub">Junior er for børn under 16 år. Du står som forælder eller værge og betaler.</p></div>
+      ${Array.from({ length: n }, (_, i) => kid(i)).join('')}
+      ${n < 5 ? '<button class="locate" data-a="addKid">+ Tilføj et barn mere</button>' : ''}
+      <div class="note">Hvert barn får sit eget medlemskab og medlemsnummer. ${S.authed ? `De knyttes til din profil, medlemsnr. <b>${ACCT[S.acct].no}</b>, og` : 'De knyttes til din profil, og'} du betaler samlet.</div>
+      <button class="link" style="align-self:flex-start;min-height:44px" data-a="pickStudent">Er barnet fyldt 16? Vælg Student / Youth</button>`;
+  },
+  member() {
+    const A = ACCT[S.acct], p = plan(), c = mcase();
+    const act = (a, t, d) => `<button class="row-btn" data-a="${a}"><span class="grow"><b>${t}</b><small>${d}</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)"><path d="m9 18 6-6-6-6"/></svg></button>`;
+    const punch = act('buyPunch', 'Køb klippekort', 'Til dig selv eller venner. Lægges på din profil');
+    const out = `<button class="link" style="align-self:flex-start;min-height:44px" data-a="logout">Log ud</button>`;
+    if (c === 'already') return `<div><h1>Du er allerede medlem, ${A.name}</h1><p class="sub">Dit medlemskab er aktivt, så du skal ikke oprette et nyt.</p></div>
+      <div class="sum"><div class="ln"><span><b>${A.plan}</b></span><span style="color:var(--ok);font-weight:700">Aktivt</span></div><div class="ln mut"><span>Hjemmehal</span><span>Boulders ${A.gym}</span></div><div class="ln mut"><span>Medlemsnr.</span><span>${A.no}</span></div></div>
+      <div class="stack"><div class="label">Hvad vil du?</div>${act('pickJunior', 'Tilmeld dit barn', 'Junior-medlemskab til børn under 16 år')}${punch}${act('noop', 'Skift medlemskab eller hjemmehal', 'Åbner Mit Boulders')}${act('noop', 'Åbn Boulders-appen', 'Din QR-kode og dine bookinger')}</div>${out}`;
+    if (c === 'blocked') return `<div><h1>Det tilbud er kun for nye klatrere</h1><p class="sub">${p.name} kan kun købes første gang. Du har klatret hos os før, ${A.name}, så her er det der passer til dig.</p></div>
+      <div class="stack">${S.acct === 'former' ? act('pickMember', 'Bliv medlem igen', 'Fri adgang til alle haller. Ingen oprettelsesgebyr') : ''}${act('pickJunior', 'Tilmeld dit barn', 'Junior-medlemskab til børn under 16 år')}${punch}${S.acct === 'active' ? act('noop', 'Åbn Boulders-appen', 'Dit medlemskab er aktivt') : ''}</div>${out}`;
+    return `<div><h1>Velkommen tilbage, ${A.name}</h1><p class="sub">Vi har dine oplysninger. Tjek at de stadig passer.</p></div>
+      <div class="sum"><div class="ln"><span class="mut" style="color:var(--muted)">Navn</span><span>${A.full}</span></div><div class="ln"><span style="color:var(--muted)">E-mail</span><span>${esc(S.f.email)}</span></div><div class="ln"><span style="color:var(--muted)">Mobil</span><span>${A.phone}</span></div><div class="ln"><span style="color:var(--muted)">Adresse</span><span>${A.addr}</span></div></div>
+      <button class="link" style="align-self:flex-start;min-height:44px" data-a="noop">Ret oplysninger</button>
+      <div class="note">Dit nye køb lægges på din eksisterende profil, medlemsnr. <b>${A.no}</b>. Du beholder din historik og dit login til appen.</div>${out}`;
+  },
+  done() {
+    const p = plan();
+    return `<div class="done-mark">✓</div><div><h1>Du er inde!</h1><p class="sub">${isJr() ? jrLabel() : p.name} hos Boulders ${esc(S.gym)}. Kvitteringen er sendt til ${esc(S.f.email)}.</p></div>
+      <ol class="next"><li>Hent Boulders-appen og log ind med din e-mail og adgangskode.</li><li>Scan din QR-kode i indgangen. Den ligger klar i appen.</li><li>${isJr() ? 'Tag ' + kidNames() + ' med i receptionen første gang, så viser vi jer rundt.' : 'Første gang? Sig hej i receptionen, så viser vi dig rundt.'}</li></ol>
+      <button class="cta" data-a="noop">Hent appen</button><button class="link" style="align-self:center" data-a="reset">Test flowet igen</button>`;
+  }
+};
+
+function footer() {
+  const el = $('#foot'), t = totals();
+  if (S.step === 'gym' || S.step === 'done' || (S.step === 'member' && mcase() !== 'welcome')) { el.hidden = true; return; }
+  el.hidden = false;
+  if (S.step === 'member') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Det passer, fortsæt til betaling' : 'Vælg adgang'}</button>`;
+  if (S.step === 'child') el.innerHTML = `<div class="foot-sum"><span>${kidN() > 1 ? kidN() + ' × ' : ''}Junior</span><b>Betal nu ${kr(t.now)}</b></div><button class="cta" data-a="next">Fortsæt til betaling</button>`;
+  if (S.step === 'plan') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>${kr(t.p.price)}${t.monthly ? ' /md' : ''}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Fortsæt' : 'Vælg en adgang'}</button>`;
+  if (S.step === 'you') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${!S.emailDone ? 'Fortsæt' : S.existing ? 'Log ind og fortsæt' : 'Fortsæt til betaling'}</button>`;
+  if (S.step === 'pay') el.innerHTML = `<button class="cta" data-a="next">Betal ${kr(t.now)}${S.payWith === 'mobilepay' ? ' med MobilePay' : ''}</button><p class="fine">Sikker betaling. Du sendes videre til ${S.payWith === 'mobilepay' ? 'MobilePay' : 'kortbetaling'}.</p>`;
+}
+
+function render() {
+  $('#view').innerHTML = V[S.step]();
+  const i = { gym: 0, plan: 1, you: 2, member: 2, child: 2, pay: 2, done: 3 }[S.step];
+  [...$('#bar').children].forEach((b, n) => b.classList.toggle('on', n <= i - (S.step === 'done' ? 1 : 0)));
+  $('#stepMeta').textContent = S.step === 'done' ? '' : (S.step === 'member' ? 'Din profil' : S.step === 'child' ? 'Barn' : ['Hal', 'Adgang', 'Dig', 'Betaling'][ORDER.indexOf(S.step)]) + ' · ' + Math.min(i + 1, 3) + '/3';
+  $('#back').hidden = S.step === 'gym' || S.step === 'done';
+  footer(); notes();
+}
+
+// ---------- validation ----------
+function setErr(id, msg) { const el = $(`[data-f="${id}"]`); if (!el) return !msg; el.classList.toggle('bad', !!msg); $('.msg', el).textContent = msg || ''; return !msg; }
+function pull() { document.querySelectorAll('#view input:not([type=checkbox])').forEach(i => S.f[i.id] = i.value.trim()); const m = $('#mkt'); if (m) S.f.mkt = m.checked; save(); }
+function validateYou() {
+  pull(); const f = S.f; let ok = true; const req = (id, msg, test) => { if (!setErr(id, test ? '' : msg)) ok = false; };
+  if (!S.emailDone) { req('email', 'Skriv en gyldig e-mail, fx navn@mail.dk', /^\S+@\S+\.\S{2,}$/.test(f.email || '')); return ok; }
+  req('password', S.existing ? 'Skriv din adgangskode' : 'Adgangskoden skal være mindst 6 tegn', (f.password || '').length >= 6);
+  if (S.existing) return ok;
+  req('firstName', 'Skriv dit fornavn', !!f.firstName); req('lastName', 'Skriv dit efternavn', !!f.lastName);
+  const d = +f.dobD, m = +f.dobM, y = +f.dobY;
+  req('dob', 'Skriv din fødselsdato som dag, måned og år', d >= 1 && d <= 31 && m >= 1 && m <= 12 && y >= 1920 && y <= new Date().getFullYear());
+  req('phone', 'Skriv et mobilnummer på 8 cifre', (f.phone || '').replace(/\D/g, '').length >= 8);
+  req('street', 'Skriv vej og husnummer', !!f.street); req('zip', 'Skriv et postnummer på 4 cifre', /^\d{4}$/.test(f.zip || ''));
+  return ok;
+}
+function validateChild() {
+  pull(); const f = S.f, now = new Date(); let ok = true; const req = (id, msg, test) => { if (!setErr(id, test ? '' : msg)) ok = false; };
+  for (let i = 0; i < kidN(); i++) { const k = 'k' + i;
+    req(k + 'first', 'Skriv barnets fornavn', !!f[k + 'first']); req(k + 'last', 'Skriv barnets efternavn', !!f[k + 'last']);
+    const d = +f[k + 'D'], m = +f[k + 'M'], y = +f[k + 'Y'], valid = d >= 1 && d <= 31 && m >= 1 && m <= 12 && y >= 1990 && y <= now.getFullYear();
+    const age = now.getFullYear() - y - ((now.getMonth() + 1 < m || (now.getMonth() + 1 === m && now.getDate() < d)) ? 1 : 0);
+    req(k + 'dob', !valid ? 'Skriv barnets fødselsdato som dag, måned og år' : 'Barnet er fyldt 16 år. Vælg Student / Youth i stedet.', valid && age < 16);
+  }
+  return ok;
+}
+function focusFirstBad() { const b = $('.field.bad input'); if (b) { b.focus(); b.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
+
+// ---------- events ----------
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, v = b.dataset.v;
+  if (a === 'noop') { e.preventDefault(); return; }
+  if (a === 'gym') { S.gym = v; if (S.plan === 'single' && v !== 'Aalborg') S.plan = null; b.classList.add('sel'); setTimeout(() => S.landing ? (S.authed ? routeAuthed() : go('you')) : go('plan'), 160); }
+  if (a === 'locate') { S.near = 'Sydhavn'; render(); const n = $('[data-v="Sydhavn"]'); if (n) n.focus(); }
+  if (a === 'changeGym') go('gym');
+  if (a === 'loginFirst') { S.loginFirst = true; S.plan = null; go('you'); }
+  if (a === 'buyPunch') { S.plan = 'punch'; S.tab = 'punch'; S.boost = false; S.gym = S.gym || ACCT[S.acct].gym || 'Valby'; go('pay'); }
+  if (a === 'pickMember') { S.plan = 'voksen'; S.tab = 'member'; S.gym = S.gym || 'Valby'; go('plan'); }
+  if (a === 'pickJunior') { S.plan = 'junior'; S.tab = 'member'; S.boost = false; S.gym = S.gym || ACCT[S.acct].gym || 'Valby'; S.acct === 'former' && !S.confirmed ? go('member') : go('child'); }
+  if (a === 'addKid') { pull(); S.kidN = kidN() + 1; save(); render(); const n = $('#k' + (S.kidN - 1) + 'first'); if (n) { n.focus(); n.scrollIntoView({ block: 'center' }); } }
+  if (a === 'rmKid') { pull(); const keys = ['first', 'last', 'D', 'M', 'Y']; for (let i = +v; i < kidN(); i++) keys.forEach(k => S.f['k' + i + k] = S.f['k' + (i + 1) + k] || ''); S.kidN = kidN() - 1; save(); render(); }
+  if (a === 'pickStudent') { pull(); S.plan = 'student'; S.tab = 'member'; go('plan'); }
+  if (a === 'logout') { S = fresh(); S.plan = 'voksen'; save(); render(); }
+  if (a === 'tab') { S.tab = v; const cur = plan(); const list = v === 'member' ? TIERS.concat([SINGLE]) : v === 'try' ? TRY : PUNCH; if (!cur || !list.includes(cur)) S.plan = list.find(p => p.rec).id; save(); render(); }
+  if (a === 'plan') { S.plan = v; S.boost = false; save(); render(); }
+  if (a === 'pw') { const i = $('#password'); i.type = i.type === 'password' ? 'text' : 'password'; b.textContent = i.type === 'password' ? 'Vis' : 'Skjul'; }
+  if (a === 'otherEmail') { pull(); S.emailDone = false; S.existing = false; S.acct = null; save(); render(); }
+  if (a === 'editPlan') go(S.landing ? 'gym' : 'plan');
+  if (a === 'payWith') { S.payWith = v; S.f.terms = $('#terms').checked; save(); render(); }
+  if (a === 'openCode') { S.couponOpen = true; render(); $('#code').focus(); }
+  if (a === 'applyCode') { if ($('#code').value.trim().toUpperCase() === 'KLATRE10') { S.coupon = true; save(); render(); } else { const f = $('#code').closest('.field'); f.classList.add('bad'); $('.msg', f).textContent = 'Koden findes ikke. Tjek for tastefejl.'; } }
+  if (a === 'rmCode') { S.coupon = false; S.couponOpen = false; save(); render(); }
+  if (a === 'reset') { S = fresh(); save(); render(); }
+  if (a === 'scn') scenario(v);
+  if (a === 'closeNotes') $('#sheet').hidden = true;
+  if (a === 'next') {
+    if (S.step === 'plan') { if (!S.plan) return; S.authed ? routeAuthed() : go('you'); }
+    else if (S.step === 'child') { if (!validateChild()) return focusFirstBad(); go('pay'); }
+    else if (S.step === 'member') { S.confirmed = true; if (plan()) toPay(); else { S.gym = S.gym || 'Valby'; S.plan = 'voksen'; go('plan'); } }
+    else if (S.step === 'you') {
+      if (!validateYou()) return focusFirstBad();
+      if (!S.emailDone) {
+        S.emailDone = true; S.acct = /^medlem/i.test(S.f.email) ? 'active' : /^tidligere/i.test(S.f.email) ? 'former' : null; S.existing = !!S.acct;
+        if (!S.existing && !plan()) { S.plan = 'voksen'; return go(S.gym ? 'plan' : 'gym'); }
+        save(); render(); const n = $('#firstName, #password'); if (n) n.focus();
+      }
+      else if (S.existing) { S.authed = true; S.f.password = ''; routeAuthed(); }
+      else toPay();
+    }
+    else if (S.step === 'pay') { S.f.terms = $('#terms').checked; if (!setErr('terms', S.f.terms ? '' : 'Sæt flueben for at fortsætte')) return $('#terms').focus(); go('done'); try { localStorage.removeItem('joinProto'); } catch (e) {} }
+  }
+});
+$('#back').addEventListener('click', back);
+document.addEventListener('change', e => { if (e.target.id === 'boost') { S.boost = e.target.checked; S.f.terms = $('#terms').checked; save(); render(); } });
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'dobD' && t.value.length === 2) $('#dobM').focus();
+  if (t.id === 'dobM' && t.value.length === 2) $('#dobY').focus();
+  const km = /^(k\d)([DM])$/.exec(t.id); if (km && t.value.length === 2) $('#' + km[1] + (km[2] === 'D' ? 'M' : 'Y')).focus();
+  if (t.id === 'zip') { const c = POSTAL[t.value] || (t.value.length === 4 ? (t.value < 3000 ? 'København' : '') : ''); S.f.city = c; $('#city').textContent = c || 'Byen udfyldes automatisk'; }
+  const f = t.closest('.field.bad'); if (f) { f.classList.remove('bad'); $('.msg', f).textContent = ''; }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('#view input')) { e.preventDefault(); const n = $('#foot [data-a="next"]'); if (n) n.click(); } });
+
+// ---------- review notes ----------
+const NOTES = {
+  gym: ['Step 1: Home gym', ['<b>One tap moves on.</b> Picking a gym advances straight away. No Next button.', '<b>Search removed.</b> 11 gyms fit in a list grouped by region (CPH, AAR+ODS, AAL).', '<b>Nearest gym on top.</b> One button, uses location. Simulated here (the review page cannot read location).', '<b>Copy answers the worry</b> up front: you can climb in every gym.']],
+  plan: ['Step 2: Access', ['<b>Accordions replaced by three tabs.</b> Prices are visible without opening anything.', '<b>Membership is the default tab, Voksen preselected.</b> Fastest path is two taps.', '<b>Single Gym shows only when Aalborg is the home gym.</b> Try it.', '<b>Sticky price bar</b> shows the choice and the button at thumb height.', '<b>Campaigns</b> would sit as a highlighted card on top of the Membership tab when one is live. Nothing shown when none is.']],
+  you: ['Step 3: You', ['<b>Email first.</b> Existing members get a password field only. New people get the form. No more login vs create toggle.', '<b>Boost step is gone</b> as a separate screen. It is one optional row on the payment screen.', '<b>Mobile keyboards are set per field:</b> numeric for date, postcode and phone, email keyboard for email, autofill hints on everything.', '<b>Date of birth is three number boxes</b> instead of a calendar picker. Much faster for a birth year.', '<b>City fills from postcode.</b> No city field.', '<b>Button is never disabled.</b> Tapping it shows exactly what is missing and jumps there.', '<b>Junior</b> switches the heading to the parent. The child gets its own short screen next.', '<b>Draft is saved</b> if the page reloads.']],
+  pay: ['Step 3: Payment', ['<b>Pay now amount is on the button.</b> No surprise after redirect.', '<b>Rest-of-month maths spelled out</b> in the summary, plus what gets charged monthly after.', '<b>Discount code is tucked behind a link</b> so it does not send people off hunting for codes. Test code: KLATRE10.', '<b>One required checkbox</b> (terms + privacy). Marketing consent moved to the previous screen as a single optional tick.', '<b>MobilePay first.</b>']],
+  child: ['Junior: the child', ['<b>One screen, three fields:</b> the child\'s name and date of birth. Surname is prefilled from the parent.', '<b>Same screen for every parent.</b> New parents reach it after their own details. Members reach it right after login, so a member adding a child types three fields and pays.', '<b>Parent pays, child gets the membership.</b> The note says so in plain words, and the payment screen reads "Junior til [name]".', '<b>Tilføj et barn mere.</b> Up to five children in one go, each with its own block and a Fjern link. Price bar and payment update per child, and the parent pays once.', '<b>Age check.</b> A child who has turned 16 gets a clear message and a link to Student / Youth. Try a 2008 birth year.', '<b>Active members are no longer stopped</b> when they pick Junior, and "Tilmeld dit barn" is on the member screen.']],
+  member: ['Existing profile', ['<b>New: what happens after login depends on who you are.</b> Today everyone is pushed through the same purchase.', '<b>Active member choosing a membership</b> is stopped before payment and shown what they have, with klippekort and Mit Boulders as the ways forward. No double membership.', '<b>Active member buying klippekort</b> skips this screen and goes straight to payment, on the same member number. Fixes the new-customer-number problem.', '<b>Former member</b> sees saved details to confirm, then pays. Zero typing.', '<b>99 kr ticket and trial pass</b> are blocked for anyone who has climbed before, with the right alternative offered. Same pattern can replace the campaign rejection modal.', '<b>Login from step 1.</b> "Har du allerede en profil?" lets members skip gym and plan.']],
+  done: ['Confirmation', ['<b>Three next steps and one button.</b> Order details, invite-a-friend and video can live below the fold as today.']]
+};
+function notesHTML(sheet) {
+  const n = NOTES[S.step];
+  return `${sheet ? '<button class="notes-btn" data-a="closeNotes" style="align-self:flex-end;display:block">Close</button>' : ''}
+    <div><div class="label">Review notes</div><h2>${n[0]}</h2></div><ul>${n[1].map(x => `<li>${x}</li>`).join('')}</ul>
+    <div class="stack"><div class="label">Test scenarios</div><div class="scn">
+      <button data-a="scn" data-v="new">Start over</button><button data-a="scn" data-v="99">Arrive from /99kr ad</button><button data-a="scn" data-v="aal">Aalborg + Single Gym</button><button data-a="scn" data-v="junior">Junior, new parent</button><button data-a="scn" data-v="activeJunior">Member adds a child</button><button data-a="scn" data-v="active">Active member buys membership</button><button data-a="scn" data-v="activePunch">Active member buys klippekort</button><button data-a="scn" data-v="former">Former member rejoins</button><button data-a="scn" data-v="former99">Former member on /99kr</button></div></div>
+    <div class="stack q"><div class="label">Checked against the BRP API spec</div><ul>
+      <li><b>Several children, one payment: supported.</b> A subscription order item takes a <code>subscriber</code> (the child's customer ID), so the parent's order can hold one Junior per child.</li>
+      <li><b>Child profile: supported.</b> <code>POST /customers/{parent}/otheruser</code> with type CHILD creates the child without email or phone and links it to the parent. Matches the three-field child screen.</li>
+      <li><b>Active membership check: supported.</b> <code>GET /customers/{id}/subscriptions</code> after login lists what the person pays for or uses.</li>
+      <li><b>Email lookup before login: no endpoint.</b> Best candidate is <code>POST /services/validate/customers</code>, which may answer EMAIL_ALREADY_EXISTS. Needs a live test. Fallback is the "Har du allerede en profil? Log ind" link.</li>
+      <li><b>MobilePay: not in the spec.</b> The live code already maps MobilePay to payment method 3. Confirm with a live call to the gym's payment methods.</li>
+      <li><b>Change membership or home gym: not in the API.</b> Only freeze and terminate exist, so "Skift medlemskab eller hjemmehal" has to point at staff or a form.</li></ul></div>
+    <div class="stack q"><div class="label">Still your call</div><ul>
+      <li><b>Existing member rules.</b> My defaults: no second membership here, and trial pass plus 99 kr are new climbers only.</li>
+      <li><b>Boost.</b> OK to drop it as a step and keep one add-on on the payment screen?</li>
+      <li><b>Three tabs.</b> Fitness membership and campaigns as extra rows under Medlemskab is my default.</li></ul></div>
+    <p>Gym names, prices, the add-on and the discount code are placeholders. Real values come from BRP. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 8 fields, 1 required checkbox.</p>`;
+}
+function notes() { $('#railInner').innerHTML = notesHTML(false); if (!$('#sheet').hidden) $('#sheet').innerHTML = `<div class="rail rail-inner" style="display:flex">${notesHTML(true)}</div>`; }
+$('#openNotes').addEventListener('click', () => { $('#sheet').hidden = false; notes(); });
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('#sheet').hidden = true; });
+function scenario(v) {
+  S = fresh(); $('#sheet').hidden = true;
+  if (v === '99') { S.landing = '99kr'; S.plan = 'first'; S.tab = 'try'; }
+  if (v === 'aal') { S.gym = 'Aalborg'; S.plan = 'single'; S.step = 'plan'; }
+  if (v === 'junior') { S.gym = 'Valby'; S.plan = 'junior'; S.emailDone = true; S.f.email = 'foraelder@eksempel.dk'; S.step = 'you'; }
+  const login = (acct, mail) => { S.acct = acct; S.existing = true; S.emailDone = true; S.f.email = mail; S.f.password = 'hemmelig'; S.step = 'you'; };
+  if (v === 'active') { S.gym = 'Sydhavn'; S.plan = 'voksen'; login('active', 'medlem@eksempel.dk'); }
+  if (v === 'activeJunior') { S.gym = 'Sydhavn'; S.plan = 'junior'; login('active', 'medlem@eksempel.dk'); }
+  if (v === 'activePunch') { S.gym = 'Sydhavn'; S.plan = 'punch'; S.tab = 'punch'; login('active', 'medlem@eksempel.dk'); }
+  if (v === 'former') { S.gym = 'Valby'; S.plan = 'voksen'; login('former', 'tidligere@eksempel.dk'); }
+  if (v === 'former99') { S.landing = '99kr'; S.gym = 'Valby'; S.plan = 'first'; S.tab = 'try'; login('former', 'tidligere@eksempel.dk'); }
+  save(); render();
+}
+if (!S.plan && S.step === 'gym') S.plan = 'voksen';
+render();
+</script>
