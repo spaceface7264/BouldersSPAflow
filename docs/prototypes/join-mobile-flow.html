@@ -101,6 +101,14 @@ h1 { font-size: 26px; line-height: 1.15; font-weight: 800; margin: 0; text-wrap:
 .field input:focus { border-color: var(--accent); outline: none; }
 .field.bad input { border-color: var(--err); }
 .field .msg { font-size: 13px; color: var(--err); min-height: 0; }
+.field.good > label::after { content: " ✓"; color: var(--ok); font-weight: 700; }
+.alert { border: 1.5px solid var(--err); }
+.spin { width: 18px; height: 18px; border: 2.5px solid color-mix(in srgb, var(--accent-ink) 35%, transparent); border-top-color: var(--accent-ink); border-radius: 50%; display: inline-block; vertical-align: -3px; margin-right: 10px; animation: spin 0.7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.cta:disabled { opacity: 0.9; cursor: progress; }
+.typing .foot-sum, .typing .fine { display: none; }
+h1:focus { outline: none; }
+.fine svg { vertical-align: -2px; margin-right: 4px; }
 .field .hint { font-size: 13px; color: var(--muted); }
 .field > .link { order: 5; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -127,7 +135,7 @@ h1 { font-size: 26px; line-height: 1.15; font-weight: 800; margin: 0; text-wrap:
 .foot { border-top: 1px solid var(--line); background: var(--surface); padding-block: 12px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 8px; }
 .foot-sum { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; color: var(--muted); }
 .foot-sum b { color: var(--text); font-variant-numeric: tabular-nums; }
-.cta { width: 100%; min-height: 56px; border: 0; border-radius: var(--r); background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 17px; letter-spacing: 0.01em; }
+.cta { width: 100%; min-height: 56px; border: 0; border-radius: var(--r); background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 19px; letter-spacing: 0.01em; }
 .cta:active { transform: translateY(1px); }
 .fine { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
 
@@ -250,8 +258,8 @@ const ACCT = {
 const MONTHS = ['januar','februar','marts','april','maj','juni','juli','august','september','oktober','november','december'];
 
 const fresh = () => ({ step: 'gym', gym: null, tab: 'member', scope: 'all', plan: 'voksen', boost: false, landing: null, login: false, dupe: false, acct: null, authed: false, confirmed: false, loginFirst: false, kidN: 1, emailDone: false, payWith: 'mobilepay', coupon: false, f: {} });
-let S = fresh();
-try { const d = JSON.parse(localStorage.getItem('joinProto') || 'null'); if (d && d.step && d.step !== 'done') S = Object.assign(fresh(), d); } catch (e) {}
+let S = fresh(), RESTORED = false;
+try { const d = JSON.parse(localStorage.getItem('joinProto') || 'null'); if (d && d.step && d.step !== 'done') { S = Object.assign(fresh(), d); RESTORED = d.step !== 'gym'; } } catch (e) {}
 const save = () => { try { localStorage.setItem('joinProto', JSON.stringify(S)); } catch (e) {} };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -281,7 +289,7 @@ function totals() {
 
 // ---------- screens ----------
 const ORDER = ['gym', 'plan', 'you', 'pay'];
-function go(step) { S.step = step; save(); render(); $('#scroll').scrollTop = 0; if (isDesk()) { const n = $('#view input:not([type=checkbox])'); if (n) n.focus({ preventScroll: true }); } }
+function go(step) { S.step = step; save(); render(); $('#scroll').scrollTop = 0; RESTORED = false; $('.phone').classList.remove('typing'); const n = isDesk() && $('#view input:not([type=checkbox])'), h = $('#view h1'); if (n) n.focus({ preventScroll: true }); else if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
 function back() {
   pull();
   if (S.step === 'child') return go(!S.authed ? 'you' : S.acct === 'former' ? 'member' : 'plan');
@@ -322,7 +330,7 @@ const V = {
     const tabs = [['member', 'Medlemskab'], ['try', 'Prøv først'], ['punch', 'Klippekort']];
     let list = S.tab === 'member' ? memberList() : S.tab === 'try' ? TRY : PUNCH;
     const hasLocal = S.tab === 'member' && localPlans().length > 0, gymOnly = hasLocal && S.scope === 'gym';
-    const row = p => `<button class="row-btn ${S.plan === p.id ? 'sel' : ''}" data-a="plan" data-v="${p.id}">
+    const row = p => `<button class="row-btn ${S.plan === p.id ? 'sel' : ''}" role="radio" aria-checked="${S.plan === p.id}" data-a="plan" data-v="${p.id}">
         <span class="radio"></span><span class="grow"><b>${p.c ? `<span class="dot" style="display:inline-block;background:${p.c};margin-right:8px"></span>` : ''}${p.short || p.name}</b><small>${p.who}</small></span>
         <span class="price">${kr(p.price)}${p.once ? '' : '<small> /md</small>'}</span></button>`;
     const facts = { member: ['Fri adgang til alle haller', 'Ingen oprettelsesgebyr', 'Opsigelse: løbende måned + 1 måned'], try: ['Ingen binding', 'Kan opgraderes til medlemskab bagefter'], punch: ['Adgang til alle haller', 'Kan konverteres til medlemskab senere'] }[S.tab];
@@ -360,11 +368,12 @@ const V = {
   },
   pay() {
     const t = totals();
-    return `<div><h1>Tjek og betal</h1><p class="sub">Boulders ${esc(S.gym)} · <button class="link" data-a="editPlan">Ret valg</button>${S.authed ? `<br>Købes på din profil, medlemsnr. ${ACCT[S.acct].no}` : ''}</p></div>
+    return `${S.payFail ? '<div class="note alert" role="alert"><b>Betalingen blev ikke gennemført.</b> Der er ikke trukket penge. Dit valg er gemt, så du kan prøve igen.</div>' : ''}<div><h1>Tjek og betal</h1><p class="sub">Boulders ${esc(S.gym)} · <button class="link" data-a="editPlan">Ret valg</button>${S.authed ? `<br>Købes på din profil, medlemsnr. ${ACCT[S.acct].no}` : ''}</p></div>
       ${t.monthly && plan().id !== 'junior' ? `<label class="row-btn ${S.boost ? 'sel' : ''}" style="cursor:pointer"><input type="checkbox" id="boost" ${S.boost ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--accent);flex:none"><span class="grow"><b>${BOOST.name}</b><small>Valgfrit tilkøb</small></span><span class="price">+${kr(BOOST.price)}</span></label>` : ''}
       <div class="sum" id="sum">${sumLines(t)}</div>
       ${S.couponOpen && !S.coupon ? `<div class="field"><label for="code">Rabatkode</label><div class="phone-in" style="grid-template-columns:1fr 110px"><input id="code" autocapitalize="characters" placeholder="Prøv KLATRE10"><button class="row-btn" style="min-height:52px;justify-content:center;font-weight:700" data-a="applyCode">Anvend</button></div><div class="msg" role="alert"></div></div>` : S.coupon ? `<button class="link" style="align-self:flex-start" data-a="rmCode">Fjern rabatkode</button>` : `<button class="link" style="align-self:flex-start" data-a="openCode">Har du en rabatkode?</button>`}
-      <div class="field" data-f="terms"><label class="check" style="font-weight:400"><input type="checkbox" id="terms" ${S.f.terms ? 'checked' : ''}><span>Jeg accepterer <a href="#" data-a="noop">handelsbetingelserne</a> og <a href="#" data-a="noop">privatlivspolitikken</a>.</span></label><div class="msg" role="alert"></div></div>`;
+      <div class="field" data-f="terms"><label class="check" style="font-weight:400"><input type="checkbox" id="terms" ${S.f.terms ? 'checked' : ''}><span>Jeg accepterer <a href="#" data-a="noop">handelsbetingelserne</a> og <a href="#" data-a="noop">privatlivspolitikken</a>.</span></label><div class="msg" role="alert"></div></div>
+      <button class="link" style="align-self:flex-start;min-height:44px;color:var(--muted);font-size:14px" data-a="noop">Spørgsmål? Se FAQ</button>`;
   },
   child() {
     const f = S.f, par = S.authed ? ACCT[S.acct].full.split(' ').pop() : f.lastName, n = kidN();
@@ -405,8 +414,9 @@ const V = {
       <button class="link" style="align-self:flex-start;min-height:44px" data-a="backMember">Tilbage til din profil</button>`;
   },
   done() {
-    const p = plan();
+    const p = plan(), t = totals(), now = new Date(), nextM = MONTHS[(now.getMonth() + (now.getDate() >= 16 ? 2 : 1)) % 12];
     return `<div class="done-mark">✓</div><div><h1>Du er inde!</h1><p class="sub">${isJr() ? jrLabel() : p.name} hos Boulders ${esc(S.gym)}. Kvitteringen er sendt til ${esc(S.f.email)}.</p></div>
+      <div class="sum"><div class="ln"><span>Betalt i dag</span><span><b>${kr(t.now)}</b></span></div>${t.monthly ? `<div class="ln mut"><span>Næste betaling</span><span>${kr(t.monthly)} den 1. ${nextM}</span></div>` : ''}<div class="ln mut"><span>Hjemmehal</span><span>Boulders ${esc(S.gym)}</span></div></div>
       <ol class="next"><li>Hent Boulders-appen og log ind med din e-mail og adgangskode.</li><li>Scan din QR-kode i indgangen. Den ligger klar i appen.</li><li>${isJr() ? 'Tag ' + kidNames() + ' med i receptionen første gang, så viser vi jer rundt.' : 'Første gang? Sig hej i receptionen, så viser vi dig rundt.'}</li></ol>
       <button class="cta" data-a="noop">Hent appen</button><button class="link" style="align-self:center" data-a="reset">Test flowet igen</button>`;
   }
@@ -438,13 +448,13 @@ function footer() {
   el.hidden = false;
   if (S.step === 'member') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Det passer, fortsæt til betaling' : 'Vælg adgang'}</button>`;
   if (S.step === 'child') el.innerHTML = `<div class="foot-sum"><span>${kidN() > 1 ? kidN() + ' × ' : ''}Junior</span><b>Betal nu ${kr(t.now)}</b></div><button class="cta" data-a="next">Fortsæt til betaling</button>`;
-  if (S.step === 'plan') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>${kr(t.p.price)}${t.monthly ? ' /md' : ''}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Fortsæt' : 'Vælg en adgang'}</button>`;
+  if (S.step === 'plan') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>${kr(t.p.price)}${t.monthly ? ' /md · i dag ' + kr(t.now) : ''}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Fortsæt' : 'Vælg en adgang'}</button>`;
   if (S.step === 'you') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${S.login ? 'Log ind og fortsæt' : 'Fortsæt til betaling'}</button>`;
-  if (S.step === 'pay') el.innerHTML = `<button class="cta" data-a="next">Betal ${kr(t.now)}</button><p class="fine">Du vælger MobilePay eller kort på næste skærm.</p>`;
+  if (S.step === 'pay') el.innerHTML = `<button class="cta" data-a="next">${S.payFail ? 'Prøv igen: betal ' : 'Betal '}${kr(t.now)}</button><p class="fine"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sikker betaling. Du vælger MobilePay eller kort på næste skærm.</p>`;
 }
 
 function render() {
-  $('#view').innerHTML = V[S.step]();
+  $('#view').innerHTML = (RESTORED ? '<div class="note"><b>Velkommen tilbage.</b> Vi har gemt dine valg, så du kan fortsætte hvor du slap. <button class="link" data-a="reset">Start forfra</button></div>' : '') + V[S.step]();
   const i = { gym: 0, plan: 1, you: 2, member: 2, support: 2, child: 2, pay: 2, done: 3 }[S.step];
   [...$('#bar').children].forEach((b, n) => b.classList.toggle('on', n <= i - (S.step === 'done' ? 1 : 0)));
   $('#stepMeta').textContent = S.step === 'done' ? '' : (S.step === 'member' ? 'Din profil' : S.step === 'support' ? 'Support' : S.step === 'child' ? 'Barn' : ['Hal', 'Adgang', 'Dig', 'Betaling'][ORDER.indexOf(S.step)]) + ' · ' + Math.min(i + 1, 3) + '/3';
@@ -459,18 +469,30 @@ function render() {
 // ---------- validation ----------
 function setErr(id, msg) { const el = $(`[data-f="${id}"]`); if (!el) return !msg; el.classList.toggle('bad', !!msg); $('.msg', el).textContent = msg || ''; return !msg; }
 function pull() { document.querySelectorAll('#view input:not([type=checkbox])').forEach(i => S.f[i.id] = i.value.trim()); const m = $('#mkt'); if (m) S.f.mkt = m.checked; save(); }
+const RULES = {
+  email: [() => 'Skriv en gyldig e-mail, fx navn@mail.dk', f => /^\S+@\S+\.\S{2,}$/.test(f.email || '')],
+  password: [() => S.login ? 'Skriv din adgangskode' : 'Adgangskoden skal være mindst 6 tegn', f => (f.password || '').length >= 6],
+  firstName: [() => 'Skriv dit fornavn', f => !!f.firstName], lastName: [() => 'Skriv dit efternavn', f => !!f.lastName],
+  dob: [() => 'Skriv din fødselsdato som dag, måned og år', f => { const d = +f.dobD, m = +f.dobM, y = +f.dobY; return d >= 1 && d <= 31 && m >= 1 && m <= 12 && y >= 1920 && y <= new Date().getFullYear(); }],
+  phone: [() => 'Skriv et mobilnummer på 8 cifre', f => (f.phone || '').replace(/\D/g, '').length >= 8],
+  street: [() => 'Skriv vej og husnummer', f => !!f.street], zip: [() => 'Skriv et postnummer på 4 cifre', f => /^\d{4}$/.test(f.zip || '')]
+};
 function validateYou() {
-  pull(); const f = S.f; let ok = true; const req = (id, msg, test) => { if (!setErr(id, test ? '' : msg)) ok = false; };
-  req('email', 'Skriv en gyldig e-mail, fx navn@mail.dk', /^\S+@\S+\.\S{2,}$/.test(f.email || ''));
-  req('password', S.login ? 'Skriv din adgangskode' : 'Adgangskoden skal være mindst 6 tegn', (f.password || '').length >= 6);
-  if (S.login) return ok;
-  req('firstName', 'Skriv dit fornavn', !!f.firstName); req('lastName', 'Skriv dit efternavn', !!f.lastName);
-  const d = +f.dobD, m = +f.dobM, y = +f.dobY;
-  req('dob', 'Skriv din fødselsdato som dag, måned og år', d >= 1 && d <= 31 && m >= 1 && m <= 12 && y >= 1920 && y <= new Date().getFullYear());
-  req('phone', 'Skriv et mobilnummer på 8 cifre', (f.phone || '').replace(/\D/g, '').length >= 8);
-  req('street', 'Skriv vej og husnummer', !!f.street); req('zip', 'Skriv et postnummer på 4 cifre', /^\d{4}$/.test(f.zip || ''));
+  pull(); let ok = true;
+  (S.login ? ['email', 'password'] : Object.keys(RULES)).forEach(k => { const good = RULES[k][1](S.f); if (!setErr(k, good ? '' : RULES[k][0]())) ok = false; const el = $(`[data-f="${k}"]`); if (el) el.classList.toggle('good', good && !S.login); });
   return ok;
 }
+// Check a field when the person leaves it, but never nag about a field they have not filled in yet.
+document.addEventListener('focusout', e => {
+  const t = e.target; if (S.step !== 'you' || S.login || !t.matches || !t.matches('#view input:not([type=checkbox])')) return;
+  const fld = t.closest('.field[data-f]'); if (!fld || (e.relatedTarget && fld.contains(e.relatedTarget))) return;
+  const k = fld.dataset.f, r = RULES[k]; if (!r || (k === 'email' && S.dupe)) return;
+  pull(); if (![...fld.querySelectorAll('input')].every(i => i.value.trim())) return fld.classList.remove('good');
+  const good = r[1](S.f); setErr(k, good ? '' : r[0]()); fld.classList.toggle('good', good);
+});
+// Mobile: shrink the bottom bar while the keyboard is up.
+document.addEventListener('focusin', e => { const t = e.target; if (t.closest && t.closest('#foot')) return; $('.phone').classList.toggle('typing', !isDesk() && !!t.matches && t.matches('#view input:not([type=checkbox]), #view select')); });
+function busy(btn, label, ms, fn) { if (btn.disabled) return; btn.disabled = true; btn.innerHTML = `<span class="spin"></span>${label}`; setTimeout(fn, ms); }
 function validateChild() {
   pull(); const f = S.f, now = new Date(); let ok = true; const req = (id, msg, test) => { if (!setErr(id, test ? '' : msg)) ok = false; };
   for (let i = 0; i < kidN(); i++) { const k = 'k' + i;
@@ -513,7 +535,7 @@ document.addEventListener('click', e => {
   if (a === 'openCode') { S.couponOpen = true; render(); $('#code').focus(); }
   if (a === 'applyCode') { if ($('#code').value.trim().toUpperCase() === 'KLATRE10') { S.coupon = true; save(); render(); } else { const f = $('#code').closest('.field'); f.classList.add('bad'); $('.msg', f).textContent = 'Koden findes ikke. Tjek for tastefejl.'; } }
   if (a === 'rmCode') { S.coupon = false; S.couponOpen = false; save(); render(); }
-  if (a === 'reset') { S = fresh(); save(); render(); }
+  if (a === 'reset') { RESTORED = false; S = fresh(); save(); render(); }
   if (a === 'scn') scenario(v);
   if (a === 'jump') { pull(); go(v); }
   if (a === 'view') { VIEW = v; try { localStorage.setItem('joinProtoView', v); } catch (e) {} render(); }
@@ -524,13 +546,16 @@ document.addEventListener('click', e => {
     else if (S.step === 'member') { S.confirmed = true; if (plan()) toPay(); else { S.gym = S.gym || 'Valby'; S.plan = 'voksen'; go('plan'); } }
     else if (S.step === 'you') {
       if (!validateYou()) return focusFirstBad();
-      const acct = /^medlem/i.test(S.f.email) ? 'active' : /^tidligere/i.test(S.f.email) ? 'former' : null;
-      if (S.login) { if (!acct) { setErr('password', 'E-mail eller adgangskode passer ikke. Prøv igen.'); return focusFirstBad(); } S.acct = acct; S.authed = true; S.f.password = ''; routeAuthed(); }
-      else if (acct && S.f.password === 'hemmelig') { S.acct = acct; S.authed = true; S.login = true; S.f.password = ''; routeAuthed(); }
-      else if (acct) { S.dupe = true; save(); render(); setErr('email', 'Der findes allerede en profil med den e-mail.'); focusFirstBad(); }
-      else { S.dupe = false; toPay(); }
+      busy(b, S.login ? 'Logger ind…' : 'Opretter din profil…', 700, () => {
+        const acct = /^medlem/i.test(S.f.email) ? 'active' : /^tidligere/i.test(S.f.email) ? 'former' : null;
+        if (S.login) { if (!acct) { footer(); setErr('password', 'E-mail eller adgangskode passer ikke. Prøv igen.'); return focusFirstBad(); } S.acct = acct; S.authed = true; S.f.password = ''; routeAuthed(); }
+        else if (acct && S.f.password === 'hemmelig') { S.acct = acct; S.authed = true; S.login = true; S.f.password = ''; routeAuthed(); }
+        else if (acct) { S.dupe = true; save(); render(); setErr('email', 'Der findes allerede en profil med den e-mail.'); focusFirstBad(); }
+        else { S.dupe = false; toPay(); }
+      });
     }
-    else if (S.step === 'pay') { S.f.terms = $('#terms').checked; if (!setErr('terms', S.f.terms ? '' : 'Sæt flueben for at fortsætte')) return $('#terms').focus(); go('done'); try { localStorage.removeItem('joinProto'); } catch (e) {} }
+    else if (S.step === 'pay') { S.f.terms = $('#terms').checked; if (!setErr('terms', S.f.terms ? '' : 'Sæt flueben for at fortsætte')) return $('#terms').focus();
+      busy(b, 'Sender dig til betaling…', 900, () => { if (S.failNext) { S.failNext = false; S.payFail = true; save(); render(); $('#scroll').scrollTop = 0; } else { S.payFail = false; go('done'); try { localStorage.removeItem('joinProto'); } catch (e) {} } }); }
   }
 });
 $('#back').addEventListener('click', back);
@@ -540,6 +565,7 @@ document.addEventListener('input', e => {
   if (t.id === 'dobD' && t.value.length === 2) $('#dobM').focus();
   if (t.id === 'dobM' && t.value.length === 2) $('#dobY').focus();
   const km = /^(k\d)([DM])$/.exec(t.id); if (km && t.value.length === 2) $('#' + km[1] + (km[2] === 'D' ? 'M' : 'Y')).focus();
+  if (t.id === 'phone') { const d = t.value.replace(/\D/g, ''); if (d.length <= 8) t.value = d.replace(/(\d{2})(?=\d)/g, '$1 '); }
   if (t.id === 'zip') { const c = POSTAL[t.value] || (t.value.length === 4 ? (t.value < 3000 ? 'København' : '') : ''); S.f.city = c; $('#city').textContent = c || 'Byen udfyldes automatisk'; }
   const f = t.closest('.field.bad'); if (f) { f.classList.remove('bad'); $('.msg', f).textContent = ''; }
 });
@@ -547,14 +573,14 @@ document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.ma
 
 // ---------- review notes ----------
 const NOTES = {
-  gym: ['Step 1: Home gym', ['<b>One tap moves on.</b> Picking a gym advances straight away. No Next button.', '<b>Search removed.</b> 11 gyms fit in a list grouped by region (CPH, AAR+ODS, AAL).', '<b>Nearest gym on top.</b> One button, uses location. Simulated here (the review page cannot read location).', '<b>Copy answers the worry</b> up front: you can climb in every gym.', '<b>No front page.</b> Step 1 is the front page. People arriving from an ad see their offer and price pinned above the gym list. Try "Arrive from /99kr ad".']],
-  plan: ['Step 2: Access', ['<b>Accordions replaced by three tabs.</b> Prices are visible without opening anything.', '<b>Membership is the default tab, Voksen preselected.</b> Fastest path is two taps. No "mest valgt" badge: the tier follows age and student status, it is not an upsell.', '<b>Single Gym is a switch, not a membership row.</b> In Aalborg a toggle asks "Alle haller" or "Kun Aalborg". The age tiers stay the same and the prices change. Other gyms never see the toggle. Pick Aalborg to try it.', '<b>Fitness sits apart under "Uden klatring"</b> because it is the fitness area only. It shows below the climbing memberships whichever way the switch is set.', '<b>Sticky price bar</b> shows the choice and the button at thumb height.', '<b>Campaigns</b> would sit as a highlighted card on top of the Membership tab when one is live. Nothing shown when none is.']],
-  you: ['Step 3: You', ['<b>One form for new people, login link on top.</b> Email-first was dropped: the live BRP test showed BRP will not say whether an email has a profile.', '<b>An existing email is caught on submit</b> with a clear message and a one-tap switch to login, email kept. Try an email starting with medlem.', '<b>Silent login check before creating a profile.</b> If the typed email and password match an existing profile, the person is logged in and sent down the member path. Closes the duplicate-profile bug. Try medlem@x.dk with password hemmelig.', '<b>Boost step is gone</b> as a separate screen. It is one optional row on the payment screen.', '<b>Mobile keyboards are set per field:</b> numeric for date, postcode and phone, email keyboard for email, autofill hints on everything.', '<b>Date of birth is three number boxes</b> instead of a calendar picker. Much faster for a birth year.', '<b>City fills from postcode.</b> No city field.', '<b>Button is never disabled.</b> Tapping it shows exactly what is missing and jumps there.', '<b>Junior</b> switches the heading to the parent. The child gets its own short screen next.', '<b>Draft is saved</b> if the page reloads.']],
-  pay: ['Step 3: Payment', ['<b>Pay now amount is on the button.</b> No surprise after redirect.', '<b>Rest-of-month maths spelled out</b> in the summary, plus what gets charged monthly after.', '<b>Discount code is tucked behind a link</b> so it does not send people off hunting for codes. Test code: KLATRE10.', '<b>One required checkbox</b> (terms + privacy). Marketing consent moved to the previous screen as a single optional tick.', '<b>No payment method choice here.</b> MobilePay and card are picked in the payment window, where both already work. One less decision.']],
+  gym: ['Step 1: Home gym', ['<b>One tap moves on.</b> Picking a gym advances straight away. No Next button.', '<b>Search removed.</b> 11 gyms fit in a list grouped by region (CPH, AAR+ODS, AAL).', '<b>Nearest gym on top.</b> One button, uses location. Simulated here (the review page cannot read location).', '<b>Copy answers the worry</b> up front: you can climb in every gym.', '<b>No front page.</b> Step 1 is the front page. People arriving from an ad see their offer and price pinned above the gym list. Try "Arrive from /99kr ad".', '<b>Tracking (proposal):</b> a new gym-picked event, so the dashboard can show drop-off on step 1.']],
+  plan: ['Step 2: Access', ['<b>Accordions replaced by three tabs.</b> Prices are visible without opening anything.', '<b>Membership is the default tab, Voksen preselected.</b> Fastest path is two taps. No "mest valgt" badge: the tier follows age and student status, it is not an upsell.', '<b>Single Gym is a switch, not a membership row.</b> In Aalborg a toggle asks "Alle haller" or "Kun Aalborg". The age tiers stay the same and the prices change. Other gyms never see the toggle. Pick Aalborg to try it.', '<b>Fitness sits apart under "Uden klatring"</b> because it is the fitness area only. It shows below the climbing memberships whichever way the switch is set.', '<b>Sticky price bar</b> shows the choice and the button at thumb height.', '<b>Campaigns</b> would sit as a highlighted card on top of the Membership tab when one is live. Nothing shown when none is.', '<b>First payment shown early.</b> The bottom bar says both the monthly price and what is paid today, so the payment screen holds no surprise.', '<b>Tracking (proposal):</b> select_item when a row is picked, add_to_cart on Fortsæt.']],
+  you: ['Step 3: You', ['<b>One form for new people, login link on top.</b> Email-first was dropped: the live BRP test showed BRP will not say whether an email has a profile.', '<b>An existing email is caught on submit</b> with a clear message and a one-tap switch to login, email kept. Try an email starting with medlem.', '<b>Silent login check before creating a profile.</b> If the typed email and password match an existing profile, the person is logged in and sent down the member path. Closes the duplicate-profile bug. Try medlem@x.dk with password hemmelig.', '<b>Boost step is gone</b> as a separate screen. It is one optional row on the payment screen.', '<b>Mobile keyboards are set per field:</b> numeric for date, postcode and phone, email keyboard for email, autofill hints on everything.', '<b>Date of birth is three number boxes</b> instead of a calendar picker. Much faster for a birth year.', '<b>City fills from postcode.</b> No city field.', '<b>Button is never disabled.</b> Tapping it shows exactly what is missing and jumps there.', '<b>Junior</b> switches the heading to the parent. The child gets its own short screen next.', '<b>Draft is saved</b> if the page reloads, with a "Velkommen tilbage" line and a way to start over.', '<b>Fields are checked as you leave them</b> and get a green tick when right. Empty fields are left alone until you press the button.', '<b>The button shows it is working</b> ("Opretter din profil…") and cannot be pressed twice.', '<b>Bottom bar shrinks while the keyboard is up</b> on a phone, so more of the form is visible.', '<b>Tracking (proposal):</b> begin_checkout when this step opens.']],
+  pay: ['Step 3: Payment', ['<b>Pay now amount is on the button.</b> No surprise after redirect.', '<b>Rest-of-month maths spelled out</b> in the summary, plus what gets charged monthly after.', '<b>Discount code is tucked behind a link</b> so it does not send people off hunting for codes. Test code: KLATRE10.', '<b>One required checkbox</b> (terms + privacy). Marketing consent moved to the previous screen as a single optional tick.', '<b>No payment method choice here.</b> MobilePay and card are picked in the payment window, where both already work. One less decision.', '<b>Failed or cancelled payment has its own state.</b> Back on this screen with a clear message, nothing lost, and a retry button. Try "Payment fails".', '<b>Tracking (proposal):</b> add_payment_info on the pay button, purchase on the confirmation.']],
   child: ['Junior: the child', ['<b>One screen, three fields:</b> the child\'s name and date of birth. Surname is prefilled from the parent.', '<b>Same screen for every parent.</b> New parents reach it after their own details. Members reach it right after login, so a member adding a child types three fields and pays.', '<b>Parent pays, child gets the membership.</b> The note says so in plain words, and the payment screen reads "Junior til [name]".', '<b>Tilføj et barn mere.</b> Up to five children in one go, each with its own block and a Fjern link. Price bar and payment update per child, and the parent pays once.', '<b>Age check.</b> A child who has turned 16 gets a clear message and a link to Student / Youth. Try a 2008 birth year.', '<b>Active members are no longer stopped</b> when they pick Junior, and "Tilmeld dit barn" is on the member screen.']],
   member: ['Existing profile', ['<b>New: what happens after login depends on who you are.</b> Today everyone is pushed through the same purchase.', '<b>Active member choosing a membership</b> is stopped before payment and shown what they have. Ways forward: add a child, klippekort, or support for changing membership or home gym. No double membership.', '<b>Active member buying klippekort</b> skips this screen and goes straight to payment, on the same member number. Fixes the new-customer-number problem.', '<b>Former member</b> sees saved details to confirm, then pays. Zero typing.', '<b>99 kr ticket and trial pass</b> are blocked for anyone who has climbed before, with the right alternative offered. Same pattern can replace the campaign rejection modal.', '<b>Login from step 1.</b> "Har du allerede en profil?" lets members skip gym and plan.']],
   support: ['Change membership: support', ['<b>Goes through support, not self-service.</b> BRP has no API for changing membership or home gym.', '<b>One job on the screen:</b> the address, the member number to include, and what to write. Fewer back-and-forth mails for support.', '<b>In the real build</b> the button opens the mail app with subject and member number filled in. Here it copies the address, because the review page cannot open mail apps.', '<b>"Next payment period"</b> is my wording. Check it matches how support actually handles changes.']],
-  done: ['Confirmation', ['<b>Three next steps and one button.</b> Order details, invite-a-friend and video can live below the fold as today.']]
+  done: ['Confirmation', ['<b>Three next steps and one button.</b> Order details, invite-a-friend and video can live below the fold as today.', '<b>Receipt recap:</b> what was paid today and when the next payment is.']]
 };
 function notesHTML(sheet) {
   const n = NOTES[S.step];
@@ -562,7 +588,7 @@ function notesHTML(sheet) {
     ${sheet ? '' : `<div class="seg viewsw" role="tablist" aria-label="View"><button role="tab" aria-selected="${VIEW !== 'desktop'}" data-a="view" data-v="mobile">Mobil</button><button role="tab" aria-selected="${VIEW === 'desktop'}" data-a="view" data-v="desktop">Desktop</button></div>`}
     <div><div class="label">Review notes</div><h2>${n[0]}</h2></div><ul>${n[1].map(x => `<li>${x}</li>`).join('')}</ul>
     <div class="stack"><div class="label">Test scenarios</div><div class="scn">
-      <button data-a="scn" data-v="new">Start over</button><button data-a="scn" data-v="99">Arrive from /99kr ad</button><button data-a="scn" data-v="aal">Aalborg + Single Gym</button><button data-a="scn" data-v="junior">Junior, new parent</button><button data-a="scn" data-v="activeJunior">Member adds a child</button><button data-a="scn" data-v="active">Active member buys membership</button><button data-a="scn" data-v="activePunch">Active member buys klippekort</button><button data-a="scn" data-v="former">Former member rejoins</button><button data-a="scn" data-v="former99">Former member on /99kr</button></div></div>
+      <button data-a="scn" data-v="new">Start over</button><button data-a="scn" data-v="99">Arrive from /99kr ad</button><button data-a="scn" data-v="aal">Aalborg + Single Gym</button><button data-a="scn" data-v="junior">Junior, new parent</button><button data-a="scn" data-v="activeJunior">Member adds a child</button><button data-a="scn" data-v="active">Active member buys membership</button><button data-a="scn" data-v="activePunch">Active member buys klippekort</button><button data-a="scn" data-v="former">Former member rejoins</button><button data-a="scn" data-v="former99">Former member on /99kr</button><button data-a="scn" data-v="payfail">Payment fails</button></div></div>
     <div class="stack q"><div class="label">Checked against the BRP API spec</div><ul>
       <li><b>Several children, one payment: supported.</b> A subscription order item takes a <code>subscriber</code> (the child's customer ID), so the parent's order can hold one Junior per child.</li>
       <li><b>Child profile: supported.</b> <code>POST /customers/{parent}/otheruser</code> with type CHILD creates the child without email or phone and links it to the parent. Matches the three-field child screen.</li>
@@ -579,19 +605,26 @@ function notesHTML(sheet) {
       <li><b>Single Gym</b> is an "Alle haller / Kun denne hal" switch on the Medlemskab tab, with Voksen and Student / Youth under each.</li></ul></div>
     <div class="stack q"><div class="label">Still open</div><ul>
       <li><b>Campaigns.</b> My default: a highlighted card on top of the Medlemskab tab when one is live, nothing when none is.</li></ul></div>
+    <div class="stack q"><div class="label">For the build, not in the prototype</div><ul>
+      <li><b>Language switch.</b> Keep DA / EN / DE from the live app.</li>
+      <li><b>Loading states for BRP data.</b> Skeleton rows while gyms and prices load, and a retry if they fail.</li>
+      <li><b>Real location</b> for "Find nærmeste hal".</li>
+      <li><b>Discount code from a link,</b> so campaign mails and ads apply it automatically.</li>
+      <li><b>Dashboard funnel.</b> Steps go from four to three, so week-on-week comparison breaks at launch. Agree the new event mapping with S360 first.</li></ul></div>
     <p>The gym list matches BRP. Prices, the add-on and the discount code are placeholders. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 8 fields, 1 required checkbox.</p>`;
 }
 function notes() { $('#railInner').innerHTML = notesHTML(false); if (!$('#sheet').hidden) $('#sheet').innerHTML = `<div class="rail rail-inner" style="display:flex">${notesHTML(true)}</div>`; }
 $('#openNotes').addEventListener('click', () => { $('#sheet').hidden = false; notes(); });
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('#sheet').hidden = true; });
 function scenario(v) {
-  S = fresh(); $('#sheet').hidden = true;
+  S = fresh(); RESTORED = false; $('#sheet').hidden = true;
   if (v === '99') { S.landing = '99kr'; S.plan = 'first'; S.tab = 'try'; }
   if (v === 'aal') { S.gym = 'Aalborg'; S.scope = 'gym'; S.plan = 'sv'; S.step = 'plan'; }
   if (v === 'junior') { S.gym = 'Valby'; S.plan = 'junior'; S.f.email = 'foraelder@eksempel.dk'; S.step = 'you'; }
   const login = (acct, mail) => { S.acct = acct; S.login = true; S.f.email = mail; S.f.password = 'hemmelig'; S.step = 'you'; };
   if (v === 'active') { S.gym = 'Sydhavn'; S.plan = 'voksen'; login('active', 'medlem@eksempel.dk'); }
   if (v === 'activeJunior') { S.gym = 'Sydhavn'; S.plan = 'junior'; login('active', 'medlem@eksempel.dk'); }
+  if (v === 'payfail') { S.gym = 'Valby'; S.plan = 'voksen'; S.f.email = 'ny@eksempel.dk'; S.step = 'pay'; S.failNext = true; }
   if (v === 'activePunch') { S.gym = 'Sydhavn'; S.plan = 'punch'; S.tab = 'punch'; login('active', 'medlem@eksempel.dk'); }
   if (v === 'former') { S.gym = 'Valby'; S.plan = 'voksen'; login('former', 'tidligere@eksempel.dk'); }
   if (v === 'former99') { S.landing = '99kr'; S.gym = 'Valby'; S.plan = 'first'; S.tab = 'try'; login('former', 'tidligere@eksempel.dk'); }
