@@ -261,7 +261,7 @@ const ACCT = {
 };
 const MONTHS = ['januar','februar','marts','april','maj','juni','juli','august','september','oktober','november','december'];
 
-const fresh = () => ({ step: 'gym', gym: null, tab: 'member', scope: 'all', plan: 'voksen', boost: false, landing: null, login: false, dupe: false, acct: null, authed: false, confirmed: false, loginFirst: false, kidN: 1, emailDone: false, payWith: 'mobilepay', coupon: false, f: {} });
+const fresh = () => ({ step: 'gym', gym: null, tab: 'member', scope: 'all', plan: 'voksen', boost: false, landing: null, login: false, dupe: false, acct: null, authed: false, confirmed: false, loginFirst: false, emailSaved: false, kidN: 1, emailDone: false, payWith: 'mobilepay', coupon: false, f: {} });
 let S = fresh(), RESTORED = false;
 try { const d = JSON.parse(localStorage.getItem('joinProto') || 'null'); if (d && d.step && d.step !== 'done') { S = Object.assign(fresh(), d); RESTORED = d.step !== 'gym'; } } catch (e) {}
 const save = () => { try { localStorage.setItem('joinProto', JSON.stringify(S)); } catch (e) {} };
@@ -296,6 +296,7 @@ const ORDER = ['gym', 'plan', 'you', 'pay'];
 function go(step) { S.step = step; save(); render(); $('#scroll').scrollTop = 0; RESTORED = false; $('.phone').classList.remove('typing'); const n = isDesk() && $('#view input:not([type=checkbox])'), h = $('#view h1'); if (n) n.focus({ preventScroll: true }); else if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
 function back() {
   pull();
+  if (S.step === 'you' && S.emailSaved && !S.login) { S.emailSaved = false; S.dupe = false; save(); return render(); }
   if (S.step === 'child') return go(!S.authed ? 'you' : S.acct === 'former' ? 'member' : 'plan');
   if (S.step === 'pay' && isJr()) return go('child');
   if (S.step === 'support') return go('member');
@@ -355,9 +356,11 @@ const V = {
       <div class="field" data-f="password"><label for="password">Adgangskode</label><div class="pw"><input id="password" type="password" autocomplete="current-password" value="${esc(f.password)}"><button type="button" data-a="pw">Vis</button></div><div class="msg" role="alert"></div></div>
       <button class="link" style="align-self:flex-start;min-height:44px" data-a="noop">Glemt adgangskode?</button>
       <button class="link" style="align-self:flex-start;min-height:44px" data-a="toNew">Ny hos Boulders? Opret profil</button>${hint}`;
-    return `<button class="chip" data-a="toLogin">Har du allerede en profil? <u>Log ind</u></button>
-      <div><h1>${jr ? 'Om dig som forælder' : 'Lidt om dig'}</h1>${jr ? '<p class="sub">Junior oprettes af en forælder eller værge. Barnet kommer på næste skærm.</p>' : ''}</div>
-      ${inp('email', 'E-mail', 'type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="dig@eksempel.dk"', S.dupe ? '<button class="link" style="align-self:flex-start;min-height:44px;font-weight:700" data-a="toLogin">Log ind med den e-mail</button>' : '')}
+    if (!S.emailSaved) return `<button class="chip" data-a="toLogin">Har du allerede en profil? <u>Log ind</u></button>
+      <div><h1>Hvad er din e-mail?</h1><p class="sub">Vi sender din kvittering hertil og gemmer dit valg, så du kan fortsætte senere.</p></div>
+      ${inp('email', 'E-mail', 'type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="dig@eksempel.dk"')}`;
+    return `<div><h1>${jr ? 'Om dig som forælder' : 'Lidt om dig'}</h1><p class="sub">${jr ? 'Junior oprettes af en forælder eller værge. Barnet kommer på næste skærm.<br>' : ''}${esc(f.email)} · <button class="link" data-a="editEmail">Ret</button></p></div>
+      ${S.dupe ? `<div class="note alert" role="alert"><b>Der findes allerede en profil med ${esc(f.email)}.</b> <button class="link" style="font-weight:700" data-a="toLogin">Log ind</button> eller <button class="link" data-a="editEmail">brug en anden e-mail</button>.</div>` : ''}
       <div class="two">${inp('firstName', 'Fornavn', 'autocomplete="given-name" autocapitalize="words"')}${inp('lastName', 'Efternavn', 'autocomplete="family-name" autocapitalize="words"')}</div>
       <div class="pair">
       <div class="field" data-f="dob"><label for="dobD">Fødselsdato</label><div class="dob">
@@ -367,7 +370,7 @@ const V = {
       ${inp('street', 'Vej og husnummer', 'autocomplete="address-line1"')}
       <div class="field" data-f="zip"><label for="zip">Postnummer</label><input id="zip" inputmode="numeric" maxlength="4" autocomplete="postal-code" value="${esc(f.zip)}"><div class="hint" id="city">${esc(f.city || 'Byen udfyldes automatisk')}</div><div class="msg" role="alert"></div></div>
       </div>
-      <div class="field" data-f="password"><label for="password">Vælg adgangskode</label><div class="pw"><input id="password" type="password" autocomplete="new-password" value="${esc(f.password)}"><button type="button" data-a="pw">Vis</button></div><div class="hint">Mindst 6 tegn. Bruges også i Boulders-appen.</div><div class="msg" role="alert"></div></div>
+      <div class="note"><b>Ingen adgangskode nu.</b> Vi sender dig en mail med et link, hvor du vælger din adgangskode til appen.</div>
       <label class="check"><input type="checkbox" id="mkt" ${f.mkt ? 'checked' : ''}><span>Ja tak til nyheder og tilbud på mail og sms. Kan altid afmeldes.</span></label>`;
   },
   pay() {
@@ -421,7 +424,7 @@ const V = {
     const p = plan(), t = totals(), now = new Date(), nextM = MONTHS[(now.getMonth() + (now.getDate() >= 16 ? 2 : 1)) % 12];
     return `<div class="done-mark">✓</div><div><h1>Du er inde!</h1><p class="sub">${isJr() ? jrLabel() : p.name} hos Boulders ${esc(S.gym)}. Kvitteringen er sendt til ${esc(S.f.email)}.</p></div>
       <div class="sum"><div class="ln"><span>Betalt i dag</span><span><b>${kr(t.now)}</b></span></div>${t.monthly ? `<div class="ln mut"><span>Næste betaling</span><span>${kr(t.monthly)} den 1. ${nextM}</span></div>` : ''}<div class="ln mut"><span>Hjemmehal</span><span>Boulders ${esc(S.gym)}</span></div></div>
-      <ol class="next"><li>Hent Boulders-appen og log ind med din e-mail og adgangskode.</li><li>Scan din QR-kode i indgangen. Den ligger klar i appen.</li><li>${isJr() ? 'Tag ' + kidNames() + ' med i receptionen første gang, så viser vi jer rundt.' : 'Første gang? Sig hej i receptionen, så viser vi dig rundt.'}</li></ol>
+      <ol class="next">${S.authed ? '<li>Åbn Boulders-appen og log ind som du plejer.</li><li>Scan din QR-kode i indgangen. Den ligger klar i appen.</li>' : '<li>Tjek din mail. Vi har sendt et link, hvor du vælger din adgangskode.</li><li>Hent Boulders-appen, log ind og find din QR-kode til indgangen.</li>'}<li>${isJr() ? 'Tag ' + kidNames() + ' med i receptionen første gang, så viser vi jer rundt.' : 'Første gang? Sig hej i receptionen, så viser vi dig rundt.'}</li></ol>
       <button class="cta" data-a="noop">Hent appen</button><button class="link" style="align-self:center" data-a="reset">Test flowet igen</button>`;
   }
 };
@@ -453,7 +456,7 @@ function footer() {
   if (S.step === 'member') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Det passer, fortsæt til betaling' : 'Vælg adgang'}</button>`;
   if (S.step === 'child') el.innerHTML = `<div class="foot-sum"><span>${kidN() > 1 ? kidN() + ' × ' : ''}Junior</span><b>Betal nu ${kr(t.now)}</b></div><button class="cta" data-a="next">Fortsæt til betaling</button>`;
   if (S.step === 'plan') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>${kr(t.p.price)}${t.monthly ? ' /md · i dag ' + kr(t.now) : ''}</b></div>` : '') + `<button class="cta" data-a="next">${t ? 'Fortsæt' : 'Vælg en adgang'}</button>`;
-  if (S.step === 'you') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${S.login ? 'Log ind og fortsæt' : 'Fortsæt til betaling'}</button>`;
+  if (S.step === 'you') el.innerHTML = (t ? `<div class="foot-sum"><span>${t.p.name}</span><b>Betal nu ${kr(t.now)}</b></div>` : '') + `<button class="cta" data-a="next">${S.login ? 'Log ind og fortsæt' : !S.emailSaved ? 'Fortsæt' : 'Fortsæt til betaling'}</button>`;
   if (S.step === 'pay') el.innerHTML = `<button class="cta" data-a="next">${S.payFail ? 'Prøv igen: betal ' : 'Betal '}${kr(t.now)}</button><p class="fine"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sikker betaling. Du vælger MobilePay eller kort på næste skærm.</p><button class="link faq-d" style="color:var(--muted);font-size:13px;min-height:32px" data-a="noop">Spørgsmål? Se FAQ</button>`;
 }
 
@@ -483,7 +486,7 @@ const RULES = {
 };
 function validateYou() {
   pull(); let ok = true;
-  (S.login ? ['email', 'password'] : Object.keys(RULES)).forEach(k => { const good = RULES[k][1](S.f); if (!setErr(k, good ? '' : RULES[k][0]())) ok = false; const el = $(`[data-f="${k}"]`); if (el) el.classList.toggle('good', good && !S.login); });
+  (S.login ? ['email', 'password'] : !S.emailSaved ? ['email'] : Object.keys(RULES).filter(k => k !== 'email' && k !== 'password')).forEach(k => { const good = RULES[k][1](S.f); if (!setErr(k, good ? '' : RULES[k][0]())) ok = false; const el = $(`[data-f="${k}"]`); if (el) el.classList.toggle('good', good && !S.login); });
   return ok;
 }
 // Check a field when the person leaves it, but never nag about a field they have not filled in yet.
@@ -533,6 +536,7 @@ document.addEventListener('click', e => {
   if (a === 'plan') { S.plan = v; S.boost = false; save(); render(); }
   if (a === 'pw') { const i = $('#password'); i.type = i.type === 'password' ? 'text' : 'password'; b.textContent = i.type === 'password' ? 'Vis' : 'Skjul'; }
   if (a === 'toLogin') { pull(); S.login = true; S.dupe = false; S.f.password = ''; save(); render(); const n = $('#password'); if (n) n.focus(); }
+  if (a === 'editEmail') { pull(); S.emailSaved = false; S.dupe = false; save(); render(); const n = $('#email'); if (n) n.focus(); }
   if (a === 'toNew') { pull(); S.login = false; if (!plan()) { S.plan = 'voksen'; return go(S.gym ? 'plan' : 'gym'); } save(); render(); }
   if (a === 'editPlan') go(S.landing ? 'gym' : 'plan');
 
@@ -550,11 +554,11 @@ document.addEventListener('click', e => {
     else if (S.step === 'member') { S.confirmed = true; if (plan()) toPay(); else { S.gym = S.gym || 'Valby'; S.plan = 'voksen'; go('plan'); } }
     else if (S.step === 'you') {
       if (!validateYou()) return focusFirstBad();
+      if (!S.login && !S.emailSaved) return busy(b, 'Gemmer…', 450, () => { S.emailSaved = true; S.dupe = false; save(); render(); $('#scroll').scrollTop = 0; const n = $('#firstName'); if (n) n.focus(); });
       busy(b, S.login ? 'Logger ind…' : 'Opretter din profil…', 700, () => {
         const acct = /^medlem/i.test(S.f.email) ? 'active' : /^tidligere/i.test(S.f.email) ? 'former' : null;
         if (S.login) { if (!acct) { footer(); setErr('password', 'E-mail eller adgangskode passer ikke. Prøv igen.'); return focusFirstBad(); } S.acct = acct; S.authed = true; S.f.password = ''; routeAuthed(); }
-        else if (acct && S.f.password === 'hemmelig') { S.acct = acct; S.authed = true; S.login = true; S.f.password = ''; routeAuthed(); }
-        else if (acct) { S.dupe = true; save(); render(); setErr('email', 'Der findes allerede en profil med den e-mail.'); focusFirstBad(); }
+        else if (acct) { S.dupe = true; save(); render(); $('#scroll').scrollTop = 0; }
         else { S.dupe = false; toPay(); }
       });
     }
@@ -579,7 +583,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.ma
 const NOTES = {
   gym: ['Step 1: Home gym', ['<b>One tap moves on.</b> Picking a gym advances straight away. No Next button.', '<b>Search removed.</b> 11 gyms fit in a list grouped by region (CPH, AAR+ODS, AAL).', '<b>Nearest gym on top.</b> One button, uses location. Simulated here (the review page cannot read location).', '<b>Copy answers the worry</b> up front: you can climb in every gym.', '<b>No front page.</b> Step 1 is the front page. People arriving from an ad see their offer and price pinned above the gym list. Try "Arrive from /99kr ad".', '<b>Tracking (proposal):</b> a new gym-picked event, so the dashboard can show drop-off on step 1.']],
   plan: ['Step 2: Access', ['<b>Accordions replaced by three tabs.</b> Prices are visible without opening anything.', '<b>Membership is the default tab, Voksen preselected.</b> Fastest path is two taps. No "mest valgt" badge: the tier follows age and student status, it is not an upsell.', '<b>Single Gym is a switch, not a membership row.</b> In Aalborg a toggle asks "Alle haller" or "Kun Aalborg". The age tiers stay the same and the prices change. Other gyms never see the toggle. Pick Aalborg to try it.', '<b>Fitness sits apart under "Uden klatring"</b> because it is the fitness area only. It shows below the climbing memberships whichever way the switch is set.', '<b>Sticky price bar</b> shows the choice and the button at thumb height.', '<b>Campaigns</b> would sit as a highlighted card on top of the Membership tab when one is live. Nothing shown when none is.', '<b>First payment shown early.</b> The bottom bar says both the monthly price and what is paid today, so the payment screen holds no surprise.', '<b>Tracking (proposal):</b> select_item when a row is picked, add_to_cart on Fortsæt.']],
-  you: ['Step 3: You', ['<b>One form for new people, login link on top.</b> Email-first was dropped: the live BRP test showed BRP will not say whether an email has a profile.', '<b>An existing email is caught on submit</b> with a clear message and a one-tap switch to login, email kept. Try an email starting with medlem.', '<b>Silent login check before creating a profile.</b> If the typed email and password match an existing profile, the person is logged in and sent down the member path. Closes the duplicate-profile bug. Try medlem@x.dk with password hemmelig.', '<b>Boost step is gone</b> as a separate screen. It is one optional row on the payment screen.', '<b>Mobile keyboards are set per field:</b> numeric for date, postcode and phone, email keyboard for email, autofill hints on everything.', '<b>Date of birth is three number boxes</b> instead of a calendar picker. Much faster for a birth year.', '<b>City fills from postcode.</b> No city field.', '<b>Button is never disabled.</b> Tapping it shows exactly what is missing and jumps there.', '<b>Junior</b> switches the heading to the parent. The child gets its own short screen next.', '<b>Draft is saved</b> if the page reloads, with a "Velkommen tilbage" line and a way to start over.', '<b>Fields are checked as you leave them</b> and get a green tick when right. Empty fields are left alone until you press the button.', '<b>The button shows it is working</b> ("Opretter din profil…") and cannot be pressed twice.', '<b>Bottom bar shrinks while the keyboard is up</b> on a phone, so more of the form is visible.', '<b>Tracking (proposal):</b> begin_checkout when this step opens.']],
+  you: ['Step 3: You', ['<b>Email first, on its own screen.</b> It is saved the moment they press Fortsæt, so someone who drops off can be reached and can pick up where they left.', '<b>No password field.</b> After purchase they get a mail with a link to choose a password for the app. One field less.', '<b>Six details on the next screen.</b> An email that already has a profile is caught when the profile is created, with Log ind one tap away. Try an email starting with medlem.', '<b>Boost step is gone</b> as a separate screen. It is one optional row on the payment screen.', '<b>Mobile keyboards are set per field:</b> numeric for date, postcode and phone, email keyboard for email, autofill hints on everything.', '<b>Date of birth is three number boxes</b> instead of a calendar picker. Much faster for a birth year.', '<b>City fills from postcode.</b> No city field.', '<b>Button is never disabled.</b> Tapping it shows exactly what is missing and jumps there.', '<b>Junior</b> switches the heading to the parent. The child gets its own short screen next.', '<b>Draft is saved</b> if the page reloads, with a "Velkommen tilbage" line and a way to start over.', '<b>Fields are checked as you leave them</b> and get a green tick when right. Empty fields are left alone until you press the button.', '<b>The button shows it is working</b> ("Opretter din profil…") and cannot be pressed twice.', '<b>Bottom bar shrinks while the keyboard is up</b> on a phone, so more of the form is visible.', '<b>Tracking (proposal):</b> begin_checkout when this step opens.']],
   pay: ['Step 3: Payment', ['<b>Pay now amount is on the button.</b> No surprise after redirect.', '<b>Rest-of-month maths spelled out</b> in the summary, plus what gets charged monthly after.', '<b>Discount code is tucked behind a link</b> so it does not send people off hunting for codes. Test code: KLATRE10.', '<b>One required checkbox</b> (terms + privacy). Marketing consent moved to the previous screen as a single optional tick.', '<b>No payment method choice here.</b> MobilePay and card are picked in the payment window, where both already work. One less decision.', '<b>Failed or cancelled payment has its own state.</b> Back on this screen with a clear message, nothing lost, and a retry button. Try "Payment fails".', '<b>Tracking (proposal):</b> add_payment_info on the pay button, purchase on the confirmation.']],
   child: ['Junior: the child', ['<b>One screen, three fields:</b> the child\'s name and date of birth. Surname is prefilled from the parent.', '<b>Same screen for every parent.</b> New parents reach it after their own details. Members reach it right after login, so a member adding a child types three fields and pays.', '<b>Parent pays, child gets the membership.</b> The note says so in plain words, and the payment screen reads "Junior til [name]".', '<b>Tilføj et barn mere.</b> Up to five children in one go, each with its own block and a Fjern link. Price bar and payment update per child, and the parent pays once.', '<b>Age check.</b> A child who has turned 16 gets a clear message and a link to Student / Youth. Try a 2008 birth year.', '<b>Active members are no longer stopped</b> when they pick Junior, and "Tilmeld dit barn" is on the member screen.']],
   member: ['Existing profile', ['<b>New: what happens after login depends on who you are.</b> Today everyone is pushed through the same purchase.', '<b>Active member choosing a membership</b> is stopped before payment and shown what they have. Ways forward: add a child, klippekort, or support for changing membership or home gym. No double membership.', '<b>Active member buying klippekort</b> skips this screen and goes straight to payment, on the same member number. Fixes the new-customer-number problem.', '<b>Former member</b> sees saved details to confirm, then pays. Zero typing.', '<b>99 kr ticket and trial pass</b> are blocked for anyone who has climbed before, with the right alternative offered. Same pattern can replace the campaign rejection modal.', '<b>Login from step 1.</b> "Har du allerede en profil?" lets members skip gym and plan.']],
@@ -608,6 +612,9 @@ function notesHTML(sheet) {
       <li><b>Desktop</b> is the same three steps. Gyms sit in three region columns, the header shows named steps you can click back to, and the order summary is pinned beside the form from the access step on. Use the Mobil / Desktop switch above.</li>
       <li><b>Single Gym</b> is an "Alle haller / Kun denne hal" switch on the Medlemskab tab, with Voksen and Student / Youth under each.</li></ul></div>
     <div class="stack q"><div class="label">Still open</div><ul>
+      <li><b>Where the email is saved.</b> BRP cannot store an email alone (it requires name and birth date), so the early save needs somewhere else, for example Mailchimp or a Cloudflare store.</li>
+      <li><b>Mails to people who dropped off</b> need a consent or a legal basis. Check before sending reminders to saved emails.</li>
+      <li><b>Password by link, not in the mail.</b> My default: a "vælg din adgangskode" link through the reset flow you already have. A password written in a mail is readable by anyone who sees the inbox.</li>
       <li><b>Campaigns.</b> My default: a highlighted card on top of the Medlemskab tab when one is live, nothing when none is.</li></ul></div>
     <div class="stack q"><div class="label">For the build, not in the prototype</div><ul>
       <li><b>Language switch.</b> Keep DA / EN / DE from the live app.</li>
@@ -615,7 +622,7 @@ function notesHTML(sheet) {
       <li><b>Real location</b> for "Find nærmeste hal".</li>
       <li><b>Discount code from a link,</b> so campaign mails and ads apply it automatically.</li>
       <li><b>Dashboard funnel.</b> Steps go from four to three, so week-on-week comparison breaks at launch. Agree the new event mapping with S360 first.</li></ul></div>
-    <p>The gym list matches BRP. Prices, the add-on and the discount code are placeholders. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 8 fields, 1 required checkbox.</p>`;
+    <p>The gym list matches BRP. Prices, the add-on and the discount code are placeholders. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 7 fields, no password, 1 required checkbox.</p>`;
 }
 function notes() { $('#railInner').innerHTML = notesHTML(false); if (!$('#sheet').hidden) $('#sheet').innerHTML = `<div class="rail rail-inner" style="display:flex">${notesHTML(true)}</div>`; }
 $('#openNotes').addEventListener('click', () => { $('#sheet').hidden = false; notes(); });
@@ -624,7 +631,7 @@ function scenario(v) {
   S = fresh(); RESTORED = false; $('#sheet').hidden = true;
   if (v === '99') { S.landing = '99kr'; S.plan = 'first'; S.tab = 'try'; }
   if (v === 'aal') { S.gym = 'Aalborg'; S.scope = 'gym'; S.plan = 'sv'; S.step = 'plan'; }
-  if (v === 'junior') { S.gym = 'Valby'; S.plan = 'junior'; S.f.email = 'foraelder@eksempel.dk'; S.step = 'you'; }
+  if (v === 'junior') { S.gym = 'Valby'; S.plan = 'junior'; S.emailSaved = true; S.f.email = 'foraelder@eksempel.dk'; S.step = 'you'; }
   const login = (acct, mail) => { S.acct = acct; S.login = true; S.f.email = mail; S.f.password = 'hemmelig'; S.step = 'you'; };
   if (v === 'active') { S.gym = 'Sydhavn'; S.plan = 'voksen'; login('active', 'medlem@eksempel.dk'); }
   if (v === 'activeJunior') { S.gym = 'Sydhavn'; S.plan = 'junior'; login('active', 'medlem@eksempel.dk'); }
