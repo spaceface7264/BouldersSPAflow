@@ -51,6 +51,17 @@ button { cursor: pointer; }
 .scroll { flex: 1; overflow-y: auto; min-height: 0; padding-block: 20px 28px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); overscroll-behavior: contain; }
 .col { display: flex; flex-direction: column; gap: 18px; }
 .side { display: none; }
+.pair, .regions { display: contents; }
+.steps { display: none; }
+.steps li { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.steps li + li::before { content: ""; width: 28px; height: 2px; background: var(--line); margin-right: 2px; }
+.steps .n { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--line); display: grid; place-items: center; font-size: 12.5px; font-weight: 700; }
+.steps .cur { color: var(--text); font-weight: 600; }
+.steps .cur .n { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.steps .ok .n { border-color: var(--accent); color: var(--accent); }
+.steps button { all: unset; cursor: pointer; display: flex; align-items: center; gap: 8px; border-radius: 8px; }
+.steps button:hover { color: var(--text); }
+.steps button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 h1 { font-size: 26px; line-height: 1.15; font-weight: 800; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
 .sub { color: var(--muted); margin: 6px 0 0; font-size: 15px; }
 .label { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
@@ -154,13 +165,28 @@ ol.next li::before { content: counter(n); width: 26px; height: 26px; border-radi
 .stage[data-desk] .top { padding-block: 14px 12px; padding-inline: max(32px, calc((100% - 890px) / 2)); }
 .stage[data-desk] .scroll { padding-block: 44px 56px; padding-inline: 32px; display: grid; grid-template-columns: minmax(0, 560px); justify-content: center; align-content: start; column-gap: 40px; }
 .stage[data-desk] .scroll.has-side { grid-template-columns: minmax(0, 560px) 290px; }
-.stage[data-desk] .side { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 0; align-self: start; }
+.stage[data-desk] .side { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 4px; align-self: start; }
 .stage[data-desk] h1 { font-size: 32px; }
 .stage[data-desk] .foot { border-top: 0; background: none; padding: 0; margin-top: 24px; }
 .stage[data-desk] .has-side .foot-sum, .stage[data-desk] .has-side #sum { display: none; }
-.stage[data-desk] .gyms { display: grid; grid-template-columns: 1fr 1fr; }
-.stage[data-desk] .gyms .label { grid-column: 1 / -1; }
+.stage[data-desk] .scroll.wide { grid-template-columns: minmax(0, 880px); }
+.stage[data-desk] .regions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; align-items: start; }
+.stage[data-desk] .locate { max-width: 280px; }
+.stage[data-desk] .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+.stage[data-desk] .pair-a { grid-template-columns: 2fr 1fr; }
+.stage[data-desk] .two { gap: 14px; }
+.stage[data-desk] .bar, .stage[data-desk] #stepMeta { display: none; }
+.stage[data-desk] .steps { display: flex; align-items: center; gap: 10px; list-style: none; margin: 0 0 0 auto; padding: 0; font-size: 14px; }
+.stage[data-desk] .side .facts { padding: 4px 2px 0; }
 .viewsw { max-width: 260px; grid-template-columns: 1fr 1fr; }
+/* narrow desktop window: stack the paired fields again and tighten the summary column */
+.stage[data-desk] .phone { container-type: inline-size; }
+@container (max-width: 860px) {
+  .stage[data-desk] .pair { display: contents; }
+  .stage[data-desk] .scroll.has-side { grid-template-columns: minmax(0, 1fr) 260px; column-gap: 28px; }
+  .stage[data-desk] .regions { gap: 16px; }
+  .stage[data-desk] .steps li + li::before { width: 14px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .col > * { animation: in 0.22s ease both; }
   @keyframes in { from { transform: translateY(6px); opacity: 0.4; } to { transform: none; opacity: 1; } }
@@ -175,6 +201,7 @@ ol.next li::before { content: counter(n); width: 26px; height: 26px; border-radi
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
         </button>
         <div class="brand">BOULDERS<span>.</span></div>
+        <ol class="steps" id="steps" aria-label="Trin"></ol>
         <div class="top-meta" id="stepMeta"></div>
         <button class="notes-btn" id="openNotes">Notes</button>
       </div>
@@ -254,8 +281,9 @@ function totals() {
 
 // ---------- screens ----------
 const ORDER = ['gym', 'plan', 'you', 'pay'];
-function go(step) { S.step = step; save(); render(); $('#scroll').scrollTop = 0; }
+function go(step) { S.step = step; save(); render(); $('#scroll').scrollTop = 0; if (isDesk()) { const n = $('#view input:not([type=checkbox])'); if (n) n.focus({ preventScroll: true }); } }
 function back() {
+  pull();
   if (S.step === 'child') return go(!S.authed ? 'you' : S.acct === 'former' ? 'member' : 'plan');
   if (S.step === 'pay' && isJr()) return go('child');
   if (S.step === 'support') return go('member');
@@ -285,9 +313,9 @@ const V = {
   gym() {
     return `${S.landing && plan() ? `<div class="row-btn sel" style="cursor:default"><span class="grow"><b>${plan().name}</b><small>${plan().who}</small></span><span class="price">${kr(plan().price)}</span></div>` : ''}<div><h1>Hvor vil du klatre?</h1><p class="sub">Vælg din hjemmehal. Du kan altid klatre i alle vores haller.</p></div>
       <button class="locate" data-a="locate"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>Find nærmeste hal</button>
-      ${GYMS.map(g => `<div class="stack gyms"><div class="label">${g.r}</div>${g.items.map(n => `
+      <div class="regions">${GYMS.map(g => `<div class="stack gyms"><div class="label">${g.r}</div>${g.items.map(n => `
         <button class="row-btn ${S.gym === n ? 'sel' : ''}" data-a="gym" data-v="${n}"><span class="grow"><b>Boulders ${n}</b>${S.near === n ? '<small>Nærmest dig</small>' : ''}</span>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)"><path d="m9 18 6-6-6-6"/></svg></button>`).join('')}</div>`).join('')}
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)"><path d="m9 18 6-6-6-6"/></svg></button>`).join('')}</div>`).join('')}</div>
       ${S.authed ? '' : '<button class="link" style="align-self:center;min-height:44px" data-a="loginFirst">Har du allerede en profil? Log ind</button>'}`;
   },
   plan() {
@@ -319,11 +347,14 @@ const V = {
       <div><h1>${jr ? 'Om dig som forælder' : 'Lidt om dig'}</h1>${jr ? '<p class="sub">Junior oprettes af en forælder eller værge. Barnet kommer på næste skærm.</p>' : ''}</div>
       ${inp('email', 'E-mail', 'type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="dig@eksempel.dk"', S.dupe ? '<button class="link" style="align-self:flex-start;min-height:44px;font-weight:700" data-a="toLogin">Log ind med den e-mail</button>' : '')}
       <div class="two">${inp('firstName', 'Fornavn', 'autocomplete="given-name" autocapitalize="words"')}${inp('lastName', 'Efternavn', 'autocomplete="family-name" autocapitalize="words"')}</div>
+      <div class="pair">
       <div class="field" data-f="dob"><label for="dobD">Fødselsdato</label><div class="dob">
         <input id="dobD" inputmode="numeric" maxlength="2" placeholder="DD" autocomplete="bday-day" value="${esc(f.dobD)}"><input id="dobM" inputmode="numeric" maxlength="2" placeholder="MM" autocomplete="bday-month" aria-label="Måned" value="${esc(f.dobM)}"><input id="dobY" inputmode="numeric" maxlength="4" placeholder="ÅÅÅÅ" autocomplete="bday-year" aria-label="År" value="${esc(f.dobY)}"></div><div class="msg" role="alert"></div></div>
       <div class="field" data-f="phone"><label for="phone">Mobilnummer</label><div class="phone-in"><select id="cc" aria-label="Landekode"><option>+45</option><option>+46</option><option>+47</option><option>+49</option></select><input id="phone" type="tel" inputmode="tel" autocomplete="tel-national" value="${esc(f.phone)}"></div><div class="msg" role="alert"></div></div>
+      </div><div class="pair pair-a">
       ${inp('street', 'Vej og husnummer', 'autocomplete="address-line1"')}
       <div class="field" data-f="zip"><label for="zip">Postnummer</label><input id="zip" inputmode="numeric" maxlength="4" autocomplete="postal-code" value="${esc(f.zip)}"><div class="hint" id="city">${esc(f.city || 'Byen udfyldes automatisk')}</div><div class="msg" role="alert"></div></div>
+      </div>
       <div class="field" data-f="password"><label for="password">Vælg adgangskode</label><div class="pw"><input id="password" type="password" autocomplete="new-password" value="${esc(f.password)}"><button type="button" data-a="pw">Vis</button></div><div class="hint">Mindst 6 tegn. Bruges også i Boulders-appen.</div><div class="msg" role="alert"></div></div>
       <label class="check"><input type="checkbox" id="mkt" ${f.mkt ? 'checked' : ''}><span>Ja tak til nyheder og tilbud på mail og sms. Kan altid afmeldes.</span></label>`;
   },
@@ -396,9 +427,9 @@ function applyView() {
   const d = isDesk(), f = $('#foot'), host = d ? $('#main') : $('.phone');
   $('.stage').toggleAttribute('data-desk', d);
   if (f.parentNode !== host) host.appendChild(f);
-  const t = totals(), side = d && !!t && (['you', 'child', 'pay'].includes(S.step) || (S.step === 'member' && mcase() === 'welcome'));
-  $('#scroll').classList.toggle('has-side', side); $('#side').hidden = !side;
-  $('#side').innerHTML = side ? `<div class="label">Din ordre</div><div class="sum"><div class="ln mut"><span>Hjemmehal</span><span>Boulders ${esc(S.gym)}</span></div>${sumLines(t)}</div>` : '';
+  const t = totals(), side = d && !!t && (['plan', 'you', 'child', 'pay'].includes(S.step) || (S.step === 'member' && mcase() === 'welcome'));
+  $('#scroll').classList.toggle('has-side', side); $('#scroll').classList.toggle('wide', d && S.step === 'gym'); $('#side').hidden = !side;
+  $('#side').innerHTML = side ? `<div class="label">Din ordre</div><div class="sum"><div class="ln mut"><span>Hjemmehal</span><span>Boulders ${esc(S.gym)}</span></div>${sumLines(t)}</div><ul class="facts">${(t.monthly ? ['Ingen oprettelsesgebyr', 'Opsigelse: løbende måned + 1 måned'] : ['Ingen binding']).concat(['Betal med MobilePay eller kort']).map(x => `<li>${x}</li>`).join('')}</ul>` : '';
 }
 mq.addEventListener('change', () => render());
 function footer() {
@@ -418,6 +449,10 @@ function render() {
   [...$('#bar').children].forEach((b, n) => b.classList.toggle('on', n <= i - (S.step === 'done' ? 1 : 0)));
   $('#stepMeta').textContent = S.step === 'done' ? '' : (S.step === 'member' ? 'Din profil' : S.step === 'support' ? 'Support' : S.step === 'child' ? 'Barn' : ['Hal', 'Adgang', 'Dig', 'Betaling'][ORDER.indexOf(S.step)]) + ' · ' + Math.min(i + 1, 3) + '/3';
   $('#back').hidden = S.step === 'gym' || S.step === 'done';
+  $('#steps').innerHTML = [['gym', 'Hal'], ['plan', 'Adgang'], ['you', 'Dig og betaling']].map(([k, l], n) => {
+    const st = S.step === 'done' || n < i ? 'ok' : n === i ? 'cur' : '', can = st === 'ok' && S.step !== 'done' && !(k === 'plan' && S.landing);
+    const inner = `<span class="n">${st === 'ok' ? '✓' : n + 1}</span>${l}`;
+    return `<li class="${st}"${st === 'cur' ? ' aria-current="step"' : ''}>${can ? `<button data-a="jump" data-v="${k}">${inner}</button>` : inner}</li>`; }).join('');
   footer(); applyView(); notes();
 }
 
@@ -480,6 +515,7 @@ document.addEventListener('click', e => {
   if (a === 'rmCode') { S.coupon = false; S.couponOpen = false; save(); render(); }
   if (a === 'reset') { S = fresh(); save(); render(); }
   if (a === 'scn') scenario(v);
+  if (a === 'jump') { pull(); go(v); }
   if (a === 'view') { VIEW = v; try { localStorage.setItem('joinProtoView', v); } catch (e) {} render(); }
   if (a === 'closeNotes') $('#sheet').hidden = true;
   if (a === 'next') {
@@ -539,7 +575,7 @@ function notesHTML(sheet) {
       <li><b>Boost is not its own step.</b> One optional add-on on the payment screen.</li>
       <li><b>Existing member rules hold.</b> No second membership here. Trial pass and 99 kr are for new climbers only.</li>
       <li><b>Change membership or home gym goes through support.</b></li>
-      <li><b>Desktop</b> is the same three steps in one centred column, with the order summary pinned beside the form. Use the Mobil / Desktop switch above.</li>
+      <li><b>Desktop</b> is the same three steps. Gyms sit in three region columns, the header shows named steps you can click back to, and the order summary is pinned beside the form from the access step on. Use the Mobil / Desktop switch above.</li>
       <li><b>Single Gym</b> is an "Alle haller / Kun denne hal" switch on the Medlemskab tab, with Voksen and Student / Youth under each.</li></ul></div>
     <div class="stack q"><div class="label">Still open</div><ul>
       <li><b>Campaigns.</b> My default: a highlighted card on top of the Medlemskab tab when one is live, nothing when none is.</li></ul></div>
