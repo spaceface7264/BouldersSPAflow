@@ -174,8 +174,8 @@ ol.next li::before { content: counter(n); width: 26px; height: 26px; border-radi
 <script>
 // ---------- sample catalog (placeholder data, real values come from BRP) ----------
 const GYMS = [
-  { r: 'København', items: ['Sydhavn', 'Valby', 'Amager', 'Hvidovre', 'Nørrebro', 'Vanløse'] },
-  { r: 'Aarhus + Odense', items: ['Aarhus City', 'Aarhus Nord', 'Aarhus Syd', 'Odense'] },
+  { r: 'København', items: ['Sydhavn', 'Valby', 'Amager', 'Hvidovre', 'Vanløse'] },
+  { r: 'Aarhus + Odense', items: ['Aarhus City', 'Aarhus Nord', 'Aarhus Syd', 'Aarhus Aaby', 'Odense'] },
   { r: 'Aalborg', items: ['Aalborg'] }
 ];
 const TIERS = [
@@ -510,7 +510,7 @@ function notesHTML(sheet) {
       <li><b>Single Gym</b> is an "Alle haller / Kun denne hal" switch on the Medlemskab tab, with Voksen and Student / Youth under each.</li></ul></div>
     <div class="stack q"><div class="label">Still open</div><ul>
       <li><b>Campaigns.</b> My default: a highlighted card on top of the Medlemskab tab when one is live, nothing when none is.</li></ul></div>
-    <p>Gym names, prices, the add-on and the discount code are placeholders. Real values come from BRP. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 8 fields, 1 required checkbox.</p>`;
+    <p>The gym list matches BRP. Prices, the add-on and the discount code are placeholders. Old flow: 4 steps, with 10 fields and 4 checkboxes on one screen. This one: 3 steps, 8 fields, 1 required checkbox.</p>`;
 }
 function notes() { $('#railInner').innerHTML = notesHTML(false); if (!$('#sheet').hidden) $('#sheet').innerHTML = `<div class="rail rail-inner" style="display:flex">${notesHTML(true)}</div>`; }
 $('#openNotes').addEventListener('click', () => { $('#sheet').hidden = false; notes(); });
