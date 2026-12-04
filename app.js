@@ -2049,9 +2049,10 @@ class BusinessUnitsAPI {
           const price = product?.priceWithInterval?.price;
           const current = Number(price?.amount);
           const base = baseAmountById.get(product?.id);
-          if (price && Number.isFinite(current) && current > 0 && Number.isFinite(base) && base > current
-            && price.amountBeforeDiscount == null) {
-            price.amountBeforeDiscount = base;
+          if (price && Number.isFinite(current) && current > 0 && Number.isFinite(base) && base > current) {
+            if (price.amountBeforeDiscount == null) price.amountBeforeDiscount = base;
+            // Top-level copy survives detail hydration (Object.assign replaces priceWithInterval).
+            product.regularPriceAmount = base;
           }
         });
       }
@@ -21003,6 +21004,19 @@ function updatePaymentOverview() {
     }
   }
 
+  // Sale-priced 15-day pass: show the regular price struck through and the
+  // saving, like the plan card. Folds into any coupon so the rows show the
+  // total saving against the regular price.
+  if (is15DayPass && !isCampaignPayNowPending) {
+    const regularKr = roundToHalfKrone(Number(currentProduct?.regularPriceAmount) / 100);
+    const afterKr = roundToHalfKrone(payNowBreakdown.afterDiscount);
+    if (Number.isFinite(regularKr) && regularKr > afterKr && regularKr > payNowBreakdown.beforeDiscount) {
+      payNowBreakdown.beforeDiscount = regularKr;
+      payNowBreakdown.discountKr = roundToHalfKrone(regularKr - afterKr);
+      payNowBreakdown.hasDiscount = true;
+    }
+  }
+
   applyPaymentOverviewDiscountRows(payNowBreakdown);
   
   // Display boundUntil date separately if available (for memberships with promotional periods)
@@ -30204,6 +30218,7 @@ function getPlanCardOriginalPrice(product, discountedPriceDKK) {
   // Campaign/membership payloads often carry discounted value in priceWithInterval
   // while the standard monthly price remains in price.amount.
   const centsCandidates = [
+    product.regularPriceAmount,
     product.priceWithInterval?.price?.amountBeforeDiscount,
     product.priceWithInterval?.price?.originalAmount,
     product.priceWithInterval?.originalPrice?.amount,
