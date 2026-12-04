@@ -2023,7 +2023,38 @@ class BusinessUnitsAPI {
       
       devLog('[API] Fetching subscriptions with Accept-Language:', acceptLanguage);
 
-      const data = await requestJson({ url, headers });
+      // BRP returns the sale price when filtered by business unit, but only the
+      // unfiltered list carries the regular price. Fetch both so plan cards can
+      // strike through the regular price (e.g. Prøveperiode 350 -> 259 kr).
+      const baseListPromise = businessUnitId
+        ? requestJson({
+            url: buildApiUrl({
+              baseUrl: this.baseUrl,
+              useProxy: this.useProxy,
+              path: `/api/products/subscriptions?_t=${Date.now()}`,
+            }),
+            headers,
+          }).catch((err) => {
+            devWarn('[API] Base subscription prices unavailable:', err);
+            return null;
+          })
+        : Promise.resolve(null);
+
+      const [data, baseList] = await Promise.all([requestJson({ url, headers }), baseListPromise]);
+      if (Array.isArray(data) && Array.isArray(baseList)) {
+        const baseAmountById = new Map(
+          baseList.map((p) => [p?.id, Number(p?.priceWithInterval?.price?.amount)]),
+        );
+        data.forEach((product) => {
+          const price = product?.priceWithInterval?.price;
+          const current = Number(price?.amount);
+          const base = baseAmountById.get(product?.id);
+          if (price && Number.isFinite(current) && current > 0 && Number.isFinite(base) && base > current
+            && price.amountBeforeDiscount == null) {
+            price.amountBeforeDiscount = base;
+          }
+        });
+      }
       devLog('[API] Subscriptions response sample:', data[0] ? { id: data[0].id, name: data[0].name, description: data[0].description?.substring(0, 50), externalDescription: data[0].externalDescription?.substring(0, 50) } : 'empty');
       return data;
     } catch (error) {
