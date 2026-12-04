@@ -2023,7 +2023,39 @@ class BusinessUnitsAPI {
       
       devLog('[API] Fetching subscriptions with Accept-Language:', acceptLanguage);
 
-      const data = await requestJson({ url, headers });
+      // BRP returns the sale price when filtered by business unit, but only the
+      // unfiltered list carries the regular price. Fetch both so plan cards can
+      // strike through the regular price (e.g. Prøveperiode 350 -> 259 kr).
+      const baseListPromise = businessUnitId
+        ? requestJson({
+            url: buildApiUrl({
+              baseUrl: this.baseUrl,
+              useProxy: this.useProxy,
+              path: `/api/products/subscriptions?_t=${Date.now()}`,
+            }),
+            headers,
+          }).catch((err) => {
+            devWarn('[API] Base subscription prices unavailable:', err);
+            return null;
+          })
+        : Promise.resolve(null);
+
+      const [data, baseList] = await Promise.all([requestJson({ url, headers }), baseListPromise]);
+      if (Array.isArray(data) && Array.isArray(baseList)) {
+        const baseAmountById = new Map(
+          baseList.map((p) => [p?.id, Number(p?.priceWithInterval?.price?.amount)]),
+        );
+        data.forEach((product) => {
+          const price = product?.priceWithInterval?.price;
+          const current = Number(price?.amount);
+          const base = baseAmountById.get(product?.id);
+          if (price && Number.isFinite(current) && current > 0 && Number.isFinite(base) && base > current) {
+            if (price.amountBeforeDiscount == null) price.amountBeforeDiscount = base;
+            // Top-level copy survives detail hydration (Object.assign replaces priceWithInterval).
+            product.regularPriceAmount = base;
+          }
+        });
+      }
       devLog('[API] Subscriptions response sample:', data[0] ? { id: data[0].id, name: data[0].name, description: data[0].description?.substring(0, 50), externalDescription: data[0].externalDescription?.substring(0, 50) } : 'empty');
       return data;
     } catch (error) {
@@ -20972,6 +21004,19 @@ function updatePaymentOverview() {
     }
   }
 
+  // Sale-priced 15-day pass: show the regular price struck through and the
+  // saving, like the plan card. Folds into any coupon so the rows show the
+  // total saving against the regular price.
+  if (is15DayPass && !isCampaignPayNowPending) {
+    const regularKr = roundToHalfKrone(Number(currentProduct?.regularPriceAmount) / 100);
+    const afterKr = roundToHalfKrone(payNowBreakdown.afterDiscount);
+    if (Number.isFinite(regularKr) && regularKr > afterKr && regularKr > payNowBreakdown.beforeDiscount) {
+      payNowBreakdown.beforeDiscount = regularKr;
+      payNowBreakdown.discountKr = roundToHalfKrone(regularKr - afterKr);
+      payNowBreakdown.hasDiscount = true;
+    }
+  }
+
   applyPaymentOverviewDiscountRows(payNowBreakdown);
   
   // Display boundUntil date separately if available (for memberships with promotional periods)
@@ -30173,6 +30218,7 @@ function getPlanCardOriginalPrice(product, discountedPriceDKK) {
   // Campaign/membership payloads often carry discounted value in priceWithInterval
   // while the standard monthly price remains in price.amount.
   const centsCandidates = [
+    product.regularPriceAmount,
     product.priceWithInterval?.price?.amountBeforeDiscount,
     product.priceWithInterval?.price?.originalAmount,
     product.priceWithInterval?.originalPrice?.amount,
