@@ -969,7 +969,7 @@ async function refreshBlackWeekOwnedCaps(customerId = state.customerId) {
     return getBlackWeekRemainingCaps();
   }
   try {
-    const data = await _firstclimbAuthFetch(`/api/ver3/customers/${customerId}/valuecards`);
+    const data = await _landingGuardAuthFetch(`/api/ver3/customers/${customerId}/valuecards`);
     const list = Array.isArray(data) ? data : (data?.data || data?.items || []);
     const counts = countOwnedBlackWeekCards(list);
     state.blackWeekOwnedPunchCount = counts.punch;
@@ -1229,7 +1229,7 @@ function productHasActiveBlockingLabel(product) {
   return Boolean(matched);
 }
 
-async function _firstclimbAuthFetch(path) {
+async function _landingGuardAuthFetch(path) {
   const token = (typeof window.getAccessToken === 'function') ? window.getAccessToken() : null;
   if (!token) throw new Error('No access token for customer history fetch');
   const url = buildApiUrl({
@@ -1281,12 +1281,12 @@ function customerProfileHasValueCardHistory(customer) {
     .some((list) => Array.isArray(list));
 }
 
-function getFirstclimbCatalogProductId() {
+function getLandingCatalogProductId() {
   const product = (state.landingMatchedProducts || [])[0];
   return product?.id != null ? String(product.id) : null;
 }
 
-function collectFirstclimbProductIdsFromCustomerProfile(customer) {
+function collectGuardProductIdsFromCustomerProfile(customer) {
   const ids = new Set();
   if (!customer) return ids;
   const addRef = (ref) => {
@@ -1304,7 +1304,7 @@ function collectFirstclimbProductIdsFromCustomerProfile(customer) {
   return ids;
 }
 
-function customerProfileHasFirstclimbBlockingLabel(customer) {
+function customerProfileHasBlockingLabel(customer) {
   if (!customer) return false;
   const products = [];
   (Array.isArray(customer.subscriptions) ? customer.subscriptions : []).forEach((sub) => {
@@ -1322,15 +1322,15 @@ function customerProfileHasFirstclimbBlockingLabel(customer) {
   return products.some((product) => productHasActiveBlockingLabel(product));
 }
 
-let firstclimbGuardCustomerRefreshPromise = null;
+let landingGuardCustomerRefreshPromise = null;
 
-async function refreshAuthenticatedCustomerForFirstclimbGuard() {
+async function refreshAuthenticatedCustomerForLandingGuard() {
   if (!isUserAuthenticated()) return;
-  if (firstclimbGuardCustomerRefreshPromise) {
-    await firstclimbGuardCustomerRefreshPromise;
+  if (landingGuardCustomerRefreshPromise) {
+    await landingGuardCustomerRefreshPromise;
     return;
   }
-  firstclimbGuardCustomerRefreshPromise = (async () => {
+  landingGuardCustomerRefreshPromise = (async () => {
     const metadata = getTokenMetadata();
     const resolvedCustomerId = state.customerId || metadata?.username || metadata?.userName;
     if (!resolvedCustomerId) return;
@@ -1343,15 +1343,15 @@ async function refreshAuthenticatedCustomerForFirstclimbGuard() {
     }
   })();
   try {
-    await firstclimbGuardCustomerRefreshPromise;
+    await landingGuardCustomerRefreshPromise;
   } finally {
-    firstclimbGuardCustomerRefreshPromise = null;
+    landingGuardCustomerRefreshPromise = null;
   }
 }
 
 // Pull product IDs the customer currently holds or has ever held. Errors on
 // individual endpoints are swallowed; callers block only on positive evidence.
-async function collectFirstclimbCustomerProductIds(customerId) {
+async function collectLandingGuardCustomerProductIds(customerId) {
   if (!customerId) return { ids: new Set(), errors: ['no customer id'], sourcesOk: 0, purchaseHistoryVerified: false, inlineBlocking: false };
   const ids = new Set();
   const errors = [];
@@ -1361,12 +1361,12 @@ async function collectFirstclimbCustomerProductIds(customerId) {
 
   const customer = state.authenticatedCustomer;
   if (customer && customerProfileExposesPurchaseHistory(customer)) {
-    collectFirstclimbProductIdsFromCustomerProfile(customer).forEach((id) => ids.add(id));
+    collectGuardProductIdsFromCustomerProfile(customer).forEach((id) => ids.add(id));
     sourcesOk += 1;
   }
 
   const safeFetch = async (path) => {
-    try { return await _firstclimbAuthFetch(path); }
+    try { return await _landingGuardAuthFetch(path); }
     catch (e) { errors.push(`${path}: ${e?.message || e}`); return null; }
   };
   const [subs, valueCards, receipts] = await Promise.all([
@@ -1430,7 +1430,7 @@ async function collectFirstclimbCustomerProductIds(customerId) {
 }
 
 // Resolve a product by id from the already-loaded catalog if possible, else fetch.
-async function resolveProductForFirstclimbCheck(productId) {
+async function resolveProductForLandingGuardCheck(productId) {
   const id = String(productId);
   const fromCatalog = (state.allRawProducts || []).find((p) => String(p?.id) === id);
   if (fromCatalog) return fromCatalog;
@@ -1443,15 +1443,15 @@ async function resolveProductForFirstclimbCheck(productId) {
   return null;
 }
 
-async function customerHasFirstclimbBlockingHistory(customerId) {
-  if (customerProfileHasFirstclimbBlockingLabel(state.authenticatedCustomer)) {
+async function customerHasLandingBlockingHistory(customerId) {
+  if (customerProfileHasBlockingLabel(state.authenticatedCustomer)) {
     return true;
   }
-  const { ids, errors, inlineBlocking } = await collectFirstclimbCustomerProductIds(customerId);
+  const { ids, errors, inlineBlocking } = await collectLandingGuardCustomerProductIds(customerId);
   if (inlineBlocking) return true;
   if (errors.length) console.warn('[firstclimb] history fetch had partial errors:', errors);
 
-  const catalogProductId = getFirstclimbCatalogProductId();
+  const catalogProductId = getLandingCatalogProductId();
   if (catalogProductId && ids.has(catalogProductId)) {
     return true;
   }
@@ -1463,7 +1463,7 @@ async function customerHasFirstclimbBlockingHistory(customerId) {
   for (const id of ids) {
     if (catalogProductId && id === catalogProductId) return true;
     let product = null;
-    try { product = await resolveProductForFirstclimbCheck(id); } catch (_) {}
+    try { product = await resolveProductForLandingGuardCheck(id); } catch (_) {}
     if (product && productHasActiveBlockingLabel(product)) {
       console.log('[firstclimb] blocking product detected in customer history:', { id, name: product?.name });
       return true;
@@ -1474,8 +1474,8 @@ async function customerHasFirstclimbBlockingHistory(customerId) {
 
 // Central firstclimb guard — returns { blocked, skipped? }. Blocks only on
 // positive evidence of a prior firstclimb purchase; API/profile gaps allow through.
-async function runFirstclimbGuard(source) {
-  if (!isFirstClimbRoute()) return { blocked: false };
+async function runLandingGuard(source) {
+  if (!isGuardedLandingRoute()) return { blocked: false };
 
   let customerIdForCheck = state.customerId
     || getTokenMetadata()?.username
@@ -1492,11 +1492,11 @@ async function runFirstclimbGuard(source) {
     return { blocked: false, skipped: true };
   }
 
-  await refreshAuthenticatedCustomerForFirstclimbGuard();
+  await refreshAuthenticatedCustomerForLandingGuard();
 
   let hasBlockingHistory = false;
   try {
-    hasBlockingHistory = await customerHasFirstclimbBlockingHistory(customerIdForCheck);
+    hasBlockingHistory = await customerHasLandingBlockingHistory(customerIdForCheck);
   } catch (historyErr) {
     console.warn(`[firstclimb] history check failed (${source}); allowing flow:`, historyErr);
     hasBlockingHistory = false;
@@ -1517,16 +1517,16 @@ async function runFirstclimbGuard(source) {
   return { blocked: true };
 }
 
-async function awaitFirstclimbGuard() {
-  if (!isFirstClimbRoute() || !state.firstclimbGuardPromise) return { blocked: false };
-  return state.firstclimbGuardPromise;
+async function awaitLandingGuard() {
+  if (!isGuardedLandingRoute() || !state.landingGuardPromise) return { blocked: false };
+  return state.landingGuardPromise;
 }
 
 // firstclimb is a single-product flow. Once the gym is chosen we have everything
 // we need to skip the product-selection step and drop the user straight into the
 // form/checkout step with the value card already selected (quantity locked to 1).
 async function advanceFirstClimbFromGym() {
-  const guard = await awaitFirstclimbGuard();
+  const guard = await awaitLandingGuard();
   if (guard.blocked) return;
 
   if (state.selectedBusinessUnit && !productsLoadPromise) {
@@ -7696,7 +7696,7 @@ const state = {
   blackWeekReview: false,
   blackWeekOwnedPunchCount: 0,
   blackWeekOwnedCoffeeCount: 0,
-  firstclimbGuardPromise: null, // Resolves when /99kr eligibility check completes (blocks navigation until done)
+  landingGuardPromise: null, // Resolves when a guarded landing route's eligibility check completes (blocks navigation until done)
   isPaymentReturnFlow: false, // True when this page load is a return from the payment provider / success render — skips only the automatic /99kr eligibility check on load (the just-bought product would otherwise misfire the blocker on the confirmation page). Checkout-time guards are unaffected.
   currentAuthMode: null, // Track current auth mode (login/create)
   membershipPlanId: null,
@@ -9292,17 +9292,17 @@ function init() {
   applyLandingRouteMarker();
   renderBlackWeekHeaderBar();
 
-  // firstclimb: block navigation/checkout until eligibility is verified for
-  // authenticated arrivals. Non-authenticated users get a no-op promise; checkout
-  // re-runs the guard once a customer id exists.
-  if (state.landingRouteConfig?.componentName === 'LandingFirstClimb') {
+  // Guarded landing routes (/99kr, /15dage): block navigation/checkout until
+  // eligibility is verified for authenticated arrivals. Non-authenticated users
+  // get a no-op promise; checkout re-runs the guard once a customer id exists.
+  if (state.landingRouteConfig?.guard) {
     // Skip only the *automatic* eligibility check when this load is a
     // payment-return / success render: the customer now owns the product they
     // just bought, so an auto-run guard would false-block them on the
     // confirmation page. The real checkout-time guards still run on normal
     // loads, so this does not open a URL-param bypass of checkout eligibility.
-    state.firstclimbGuardPromise = (isUserAuthenticated() && !state.isPaymentReturnFlow)
-      ? runFirstclimbGuard('init')
+    state.landingGuardPromise = (isUserAuthenticated() && !state.isPaymentReturnFlow)
+      ? runLandingGuard('init')
       : Promise.resolve({ blocked: false });
   }
 
@@ -12590,15 +12590,14 @@ async function handleLoginSubmit(event) {
     const loginEmail = looksLikeEmail(identifier) ? identifier : null;
     state.authenticatedEmail = loginEmail;
 
-    // /99kr: inspect product history — block only if they've held a product
-    // carrying a blocking label (see guard.blockingLabels in LANDING_ROUTE_CONFIG).
-    if (isFirstClimbRoute()) {
+    // Guarded landing routes: inspect product history — block only if they've held a product carrying a blocking label (guard.blockingLabels).
+    if (isGuardedLandingRoute()) {
       try {
         await syncAuthenticatedCustomerState(username, loginEmail);
       } catch (syncErr) {
         console.warn('[login] customer state sync failed before firstclimb history check:', syncErr);
       }
-      const guard = await runFirstclimbGuard('login');
+      const guard = await runLandingGuard('login');
       if (guard.blocked) return;
     }
 
@@ -14638,7 +14637,7 @@ async function handleSaveAccount() {
     // they've held a product carrying the `Første Gang` label (see guard.blockingLabels in LANDING_ROUTE_CONFIG).
     // Otherwise (abandoned-but-empty profile, never-bought-anything customer) we
     // treat them as eligible: keep the tokens, sync state, skip create-customer.
-    if (isFirstClimbRoute()) {
+    if (isGuardedLandingRoute()) {
       const candidateEmail = customerData.email;
       const candidatePassword = customerData.password;
       if (candidateEmail && candidatePassword) {
@@ -14657,7 +14656,7 @@ async function handleSaveAccount() {
             console.warn('[Save Account] customer state sync failed before history check:', syncErr);
           }
 
-          const guard = await runFirstclimbGuard('saveAccount-preCheck');
+          const guard = await runLandingGuard('saveAccount-preCheck');
           if (guard.blocked) return;
 
           // Clean history → treat the existing-customer login as the sign-in for
@@ -14874,8 +14873,8 @@ async function handleSaveAccount() {
         try {
           await authAPI.login(emailVal, password, { saveTokens: true });
           await syncAuthenticatedCustomerState();
-          if (isFirstClimbRoute()) {
-            const guard = await runFirstclimbGuard('saveAccount-duplicateEmail');
+          if (isGuardedLandingRoute()) {
+            const guard = await runLandingGuard('saveAccount-duplicateEmail');
             if (guard.blocked) return;
           }
           showSaveAccountMessage('Account saved successfully! You are now logged in.', 'success');
@@ -22020,11 +22019,11 @@ async function handleCheckout() {
     return;
   }
 
-  if (isFirstClimbRoute()) {
-    const initGuard = await awaitFirstclimbGuard();
+  if (isGuardedLandingRoute()) {
+    const initGuard = await awaitLandingGuard();
     if (initGuard.blocked) return;
     if (isUserAuthenticated()) {
-      const guard = await runFirstclimbGuard('checkout-pre');
+      const guard = await runLandingGuard('checkout-pre');
       if (guard.blocked) return;
     }
   }
@@ -22418,8 +22417,8 @@ async function handleCheckout() {
         }
         
         console.log('[checkout] Customer created:', customerId);
-        if (isFirstClimbRoute()) {
-          const guard = await runFirstclimbGuard('checkout-post-create');
+        if (isGuardedLandingRoute()) {
+          const guard = await runLandingGuard('checkout-post-create');
           if (guard.blocked) {
             setCheckoutLoadingState(false);
             state.checkoutInProgress = false;
@@ -22446,8 +22445,8 @@ async function handleCheckout() {
               await syncAuthenticatedCustomerState();
               customerId = state.customerId || getTokenMetadata()?.username || getTokenMetadata()?.userName;
               if (customerId) state.customerId = String(customerId);
-              if (isFirstClimbRoute()) {
-                const guard = await runFirstclimbGuard('checkout-duplicateEmail');
+              if (isGuardedLandingRoute()) {
+                const guard = await runLandingGuard('checkout-duplicateEmail');
                 if (guard.blocked) {
                   setCheckoutLoadingState(false);
                   state.checkoutInProgress = false;
@@ -22508,9 +22507,9 @@ async function handleCheckout() {
       console.log('[checkout] User is authenticated');
     }
 
-    // /99kr: final guard once customer id is known — blocks order creation.
-    if (isFirstClimbRoute()) {
-      const guard = await runFirstclimbGuard('checkout-pre-order');
+    // Guarded landing routes: final guard once customer id is known — blocks order creation.
+    if (isGuardedLandingRoute()) {
+      const guard = await runLandingGuard('checkout-pre-order');
       if (guard.blocked) {
         setCheckoutLoadingState(false);
         state.checkoutInProgress = false;
