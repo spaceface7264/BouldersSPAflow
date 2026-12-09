@@ -2689,6 +2689,11 @@ html[data-landing-route="LandingBlackWeek"] .category-item[data-category="blackw
     display: block;
 }
 
+/* /15dage is single-product: there is nothing to edit the cart back to. */
+html[data-landing-route="Landing15DayPass"] .summary-edit-btn {
+    display: none;
+}
+
 /* —— Black Week shop (mockup UI, scoped) —— */
 .bw-shop-host {
     background: transparent !important;
@@ -9012,7 +9017,8 @@ body.firstclimb-flow .summary-edit-btn {
 }
 
 .payment-overview-paynow-row .payment-label-period {
-    flex-shrink: 0;
+    flex-shrink: 1;
+    min-width: 0;
 }
 
 .payment-overview-paynow-row .change-date-link {
@@ -9036,6 +9042,8 @@ body.firstclimb-flow .summary-edit-btn {
 .payment-overview-paynow-row .payment-amount {
     margin-left: auto;
     align-self: baseline;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .payment-paynow-amount-stack {
