@@ -1081,9 +1081,26 @@ function resolveLandingRouteConfig(pathname = window.location.pathname) {
   return LANDING_ROUTE_CONFIG[normalizedPath] || null;
 }
 
+function getActiveLandingRouteConfig() {
+  return (typeof state !== 'undefined' && state?.landingRouteConfig) || resolveLandingRouteConfig();
+}
+
+function getActiveLandingGuard() {
+  return getActiveLandingRouteConfig()?.guard || null;
+}
+
+// True when the active landing route declares a one-per-customer guard.
+function isGuardedLandingRoute() {
+  return Boolean(getActiveLandingGuard());
+}
+
+// True when the active landing route skips the product step (gym → cart).
+function isAutoSelectLandingRoute() {
+  return Boolean(getActiveLandingRouteConfig()?.autoSelect);
+}
+
 function isFirstClimbRoute() {
-  const active = (typeof state !== 'undefined' && state?.landingRouteConfig) || resolveLandingRouteConfig();
-  return active?.componentName === 'LandingFirstClimb';
+  return getActiveLandingRouteConfig()?.componentName === 'LandingFirstClimb';
 }
 
 const FIRST_SESSION_VIDEO_ID = 'W-4skXhGWM0';
@@ -1168,33 +1185,32 @@ function trackTikTokAttributedPurchase(transactionId, purchaseItems = [], purcha
   }
 }
 
-// firstclimb is a one-per-customer offer. Every user — new or existing — can
-// buy it exactly once. A customer is disqualified if they have ever held a
-// product carrying the dedicated `Første Gang` label (the canonical blocking
-// signal, assigned in BRP admin to this product and any future products that
-// should consume the same allowance). The legacy `firstclimb` label is kept
-// in the list defensively in case it lingers on historical product records.
+// One-per-customer landing guard. A customer is disqualified if they have
+// ever held a product carrying one of the active route's blocking labels
+// (guard.blockingLabels in LANDING_ROUTE_CONFIG, assigned in BRP admin).
 // Stored lowercase + whitespace-collapsed; matched with the same normalization.
-const FIRSTCLIMB_BLOCKING_LABELS = Object.freeze([
-  'første gang',
-  'firstclimb',
-]);
-
-function normalizeFirstclimbLabelName(value) {
+function normalizeGuardLabelName(value) {
   // NFC-normalize so single-codepoint "ø" (U+00F8) and decomposed
   // "o + combining stroke" (U+006F U+0338) compare equal — BRP sometimes
   // returns the decomposed form.
   return String(value || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function productHasFirstclimbBlockingLabel(product) {
+function getActiveBlockingLabels() {
+  const labels = getActiveLandingGuard()?.blockingLabels || [];
+  return labels.map(normalizeGuardLabelName);
+}
+
+function productHasActiveBlockingLabel(product) {
+  const blockingLabels = getActiveBlockingLabels();
+  if (blockingLabels.length === 0) return false;
   const labels = Array.isArray(product?.productLabels) ? product.productLabels : [];
   const matched = labels.find((label) => {
-    const name = normalizeFirstclimbLabelName(label?.name);
-    return FIRSTCLIMB_BLOCKING_LABELS.includes(name);
+    const name = normalizeGuardLabelName(label?.name);
+    return blockingLabels.includes(name);
   });
   if (matched) {
-    console.log('[firstclimb] product label matched blocking list:', {
+    console.log('[landing guard] product label matched blocking list:', {
       productId: product?.id,
       productName: product?.name,
       matchedLabel: matched?.name,
@@ -1203,11 +1219,11 @@ function productHasFirstclimbBlockingLabel(product) {
   } else if (labels.length > 0) {
     // Help diagnose mismatches when a product *does* carry labels but none
     // are recognised — e.g. encoding drift, unexpected spelling, etc.
-    console.log('[firstclimb] product carries labels but none are blocking:', {
+    console.log('[landing guard] product carries labels but none are blocking:', {
       productId: product?.id,
       productName: product?.name,
-      labels: labels.map((l) => ({ name: l?.name, normalized: normalizeFirstclimbLabelName(l?.name) })),
-      blockingList: FIRSTCLIMB_BLOCKING_LABELS,
+      labels: labels.map((l) => ({ name: l?.name, normalized: normalizeGuardLabelName(l?.name) })),
+      blockingList: blockingLabels,
     });
   }
   return Boolean(matched);
@@ -1303,7 +1319,7 @@ function customerProfileHasFirstclimbBlockingLabel(customer) {
         if (product) products.push(product);
       });
     });
-  return products.some((product) => productHasFirstclimbBlockingLabel(product));
+  return products.some((product) => productHasActiveBlockingLabel(product));
 }
 
 let firstclimbGuardCustomerRefreshPromise = null;
@@ -1371,7 +1387,7 @@ async function collectFirstclimbCustomerProductIds(customerId) {
     sourcesOk += 1;
     for (const vc of valueCards) {
       const product = vc?.valueCardProduct || vc?.validCardProduct || vc?.product;
-      if (product && productHasFirstclimbBlockingLabel(product)) {
+      if (product && productHasActiveBlockingLabel(product)) {
         return {
           ids,
           errors,
@@ -1448,7 +1464,7 @@ async function customerHasFirstclimbBlockingHistory(customerId) {
     if (catalogProductId && id === catalogProductId) return true;
     let product = null;
     try { product = await resolveProductForFirstclimbCheck(id); } catch (_) {}
-    if (product && productHasFirstclimbBlockingLabel(product)) {
+    if (product && productHasActiveBlockingLabel(product)) {
       console.log('[firstclimb] blocking product detected in customer history:', { id, name: product?.name });
       return true;
     }
@@ -12575,7 +12591,7 @@ async function handleLoginSubmit(event) {
     state.authenticatedEmail = loginEmail;
 
     // /99kr: inspect product history — block only if they've held a product
-    // carrying a blocking label (see FIRSTCLIMB_BLOCKING_LABELS).
+    // carrying a blocking label (see guard.blockingLabels in LANDING_ROUTE_CONFIG).
     if (isFirstClimbRoute()) {
       try {
         await syncAuthenticatedCustomerState(username, loginEmail);
@@ -14619,7 +14635,7 @@ async function handleSaveAccount() {
     // /99kr defensive existing-customer pre-check. BRP doesn't always reject duplicate
     // emails on the create endpoint, so we attempt login with the typed credentials.
     // If login succeeds, we inspect the customer's product history — only block if
-    // they've held a product carrying the `Første Gang` label (see FIRSTCLIMB_BLOCKING_LABELS).
+    // they've held a product carrying the `Første Gang` label (see guard.blockingLabels in LANDING_ROUTE_CONFIG).
     // Otherwise (abandoned-but-empty profile, never-bought-anything customer) we
     // treat them as eligible: keep the tokens, sync state, skip create-customer.
     if (isFirstClimbRoute()) {
@@ -24644,7 +24660,7 @@ function orderHasFirstclimbBlockingProduct(order) {
   for (const group of lineGroups) {
     if (!Array.isArray(group)) continue;
     for (const item of group) {
-      if (productHasFirstclimbBlockingLabel(item?.product)) return true;
+      if (productHasActiveBlockingLabel(item?.product)) return true;
     }
   }
   return false;
