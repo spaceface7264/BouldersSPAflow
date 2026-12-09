@@ -9467,6 +9467,11 @@ function init() {
       return;
     }
     state.landingRouteConfig = resolveLandingRouteConfig(window.location.pathname);
+    // Route changed: a guard verdict (or fallback swap) from the previous
+    // surface must not carry over. Identity-point guards re-run fresh anyway;
+    // this keeps the cached promise from answering for the wrong route.
+    state.landingGuardFallback = null;
+    state.landingGuardPromise = null;
     applyLandingRouteMarker(state.landingRouteConfig);
     if (typeof applyRouteIndexingPolicy === 'function') {
       applyRouteIndexingPolicy(window.location.pathname);

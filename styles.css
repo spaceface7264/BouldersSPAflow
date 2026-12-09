@@ -14411,12 +14411,14 @@ main {
     min-height: 44px;
     padding: 0 24px;
     border-radius: 999px;
+    border: none;
     background: var(--color-brand-accent);
     color: var(--color-button-primary);
     font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.02em;
     text-decoration: none;
+    cursor: pointer;
     box-shadow: 0 14px 30px rgba(240, 0, 240, 0.35);
     transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
 }
@@ -14424,11 +14426,6 @@ main {
 .firstclimb-modal-cta:hover {
     transform: translateY(-1px);
     filter: brightness(1.05);
-}
-
-.firstclimb-modal-cta {
-    border: none;
-    cursor: pointer;
 }
 
 .firstclimb-modal-secondary {
