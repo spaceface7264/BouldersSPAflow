@@ -20380,7 +20380,8 @@ function updatePaymentOverview() {
     const label = payNowRow.querySelector('.payment-label');
     if (!label) return;
     const { isFreeFlow } = getFreeFlowCartState();
-    if (isFreeFlow) {
+    // 15-day pass is a fixed one-time price — the pro-rata explanation doesn't apply.
+    if (isFreeFlow || is15DayPass) {
       const existingWrapper = payNowRow.querySelector('.paynow-info-wrapper');
       if (existingWrapper) existingWrapper.remove();
       return;
