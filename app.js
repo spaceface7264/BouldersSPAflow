@@ -628,6 +628,9 @@ const LANDING_ROUTE_CONFIG = Object.freeze({
       // the allowance (today: subscription product 859 only).
       blockingLabels: Object.freeze(['15_day_259']),
       i18nPrefix: 'landing15day.existingCustomer',
+      // One-click fallback when blocked: offer the standard-price pass
+      // (same catalog, carries this label, does not carry a blocking label).
+      fallbackProduct: Object.freeze({ requireLabel: '15 day pass' }),
     }),
   }),
   '/black-week': Object.freeze({
@@ -1095,6 +1098,57 @@ function getActiveLandingGuard() {
   return getActiveLandingRouteConfig()?.guard || null;
 }
 
+// Resolve the standard-price product offered when the landing guard blocks:
+// first catalog product that carries guard.fallbackProduct.requireLabel, does
+// NOT carry a blocking label, and has a positive price (excludes the free pass).
+function resolveGuardFallbackProduct() {
+  const cfg = getActiveLandingGuard()?.fallbackProduct;
+  if (!cfg) return null;
+  const pools = [
+    ...(state.dayPassSubscriptions || []),
+    ...(state.subscriptions || []),
+    ...(state.allRawProducts || []),
+  ];
+  const seen = new Set();
+  for (const product of pools) {
+    const id = product?.id != null ? String(product.id) : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (!productHasLabel(product, cfg.requireLabel)) continue;
+    if (productHasActiveBlockingLabel(product)) continue;
+    if (getProductPriceCents(product) <= 0) continue;
+    return product;
+  }
+  return null;
+}
+
+function applyGuardFallbackProduct(product) {
+  state.landingGuardFallback = { requested: true, productId: product.id };
+  const previousProductId = state.selectedProductId;
+  state.membershipPlanId = `15daypass-${product.id}`;
+  state.selectedProductId = product.id;
+  state.selectedProductType = 'membership';
+  if (previousProductId && String(previousProductId) !== String(product.id)) {
+    try { resetOrderStateForProductChange('landing-guard-swap'); } catch (_) {}
+  }
+  trackSelectItemEvent({
+    product,
+    productId: product.id,
+    category: '15daypass',
+    type: 'membership',
+  });
+  try {
+    const card = document.querySelector(`.plan-card[data-plan="15daypass-${product.id}"]`);
+    if (card) {
+      card.closest('.category-item')?.querySelectorAll('.plan-card').forEach((other) => {
+        other.classList.toggle('selected', other === card);
+      });
+    }
+  } catch (_) {}
+  try { updateCartSummary(); } catch (_) {}
+  try { updatePaymentOverview(); } catch (_) {}
+}
+
 // True when the active landing route declares a one-per-customer guard.
 function isGuardedLandingRoute() {
   return Boolean(getActiveLandingGuard());
@@ -1483,6 +1537,13 @@ async function customerHasLandingBlockingHistory(customerId) {
 async function runLandingGuard(source) {
   if (!isGuardedLandingRoute()) return { blocked: false };
 
+  // The user swapped to the standard-price fallback: the guarded offer is no
+  // longer what's being bought, so the guard does not apply to this cart.
+  if (state.landingGuardFallback?.productId != null
+      && String(state.selectedProductId) === String(state.landingGuardFallback.productId)) {
+    return { blocked: false };
+  }
+
   let customerIdForCheck = state.customerId
     || getTokenMetadata()?.username
     || getTokenMetadata()?.userName;
@@ -1514,11 +1575,15 @@ async function runLandingGuard(source) {
     || state.authenticatedCustomer?.email
     || getTokenMetadata()?.email
     || '';
-  try { window.clearTokens && window.clearTokens(); } catch (_) {}
-  state.customerId = null;
-  state.authenticatedCustomer = null;
-  state.authenticatedEmail = null;
-  try { refreshLoginUI(); } catch (_) {}
+  // Routes with a fallback offer keep the session alive: the blocked customer
+  // is one click away from buying the standard-price product while logged in.
+  if (!getActiveLandingGuard()?.fallbackProduct) {
+    try { window.clearTokens && window.clearTokens(); } catch (_) {}
+    state.customerId = null;
+    state.authenticatedCustomer = null;
+    state.authenticatedEmail = null;
+    try { refreshLoginUI(); } catch (_) {}
+  }
   blockLandingExistingCustomer({ email: blockedEmail, source });
   return { blocked: true };
 }
@@ -1540,7 +1605,16 @@ async function advanceSingleProductLandingFromGym() {
   }
   try { await productsLoadPromise; } catch (_) {}
 
-  const product = (state.landingMatchedProducts || [])[0];
+  let product = (state.landingMatchedProducts || [])[0];
+  // Blocked-then-swapped before the catalog existed: pick the standard-price
+  // pass instead of the guarded campaign product.
+  if (state.landingGuardFallback?.requested) {
+    const fallback = resolveGuardFallbackProduct();
+    if (fallback) {
+      product = fallback;
+      state.landingGuardFallback = { requested: true, productId: fallback.id };
+    }
+  }
   if (!product) {
     devWarn('[Landing Route] single-product auto-select aborted — no matched product');
     state.currentStep = 2;
@@ -1745,6 +1819,13 @@ function blockLandingExistingCustomer({ email, source } = {}) {
   const ctaLabel = (typeof t === 'function' && t(`${prefix}.cta`))
     || 'See other entry options';
   const closeLabel = (typeof t === 'function' && t('button.close')) || 'Close';
+  const fallbackCfg = getActiveLandingGuard()?.fallbackProduct || null;
+  const fallbackProduct = fallbackCfg ? resolveGuardFallbackProduct() : null;
+  const fallbackPriceKr = fallbackProduct ? roundToHalfKrone(getProductPriceCents(fallbackProduct) / 100) : 0;
+  const swapBase = (typeof t === 'function' && t(`${prefix}.swapCta`)) || 'Buy at regular price';
+  const swapLabel = fallbackPriceKr > 0
+    ? `${swapBase} (${formatPriceHalfKrone(fallbackPriceKr)} kr.)`
+    : swapBase;
 
   // Stop the checkout flow dead — disable the button so the modal isn't fighting
   // a stale click handler.
@@ -1777,7 +1858,8 @@ function blockLandingExistingCustomer({ email, source } = {}) {
       <div class="firstclimb-modal-title" id="firstclimbBlockerTitle">${title}</div>
       <p class="firstclimb-modal-body">${body}</p>
       <div class="firstclimb-modal-actions">
-        <a class="firstclimb-modal-cta" href="/">${ctaLabel}</a>
+        ${fallbackCfg ? `<button type="button" class="firstclimb-modal-cta" data-action="landing-guard-swap">${swapLabel}</button>` : `<a class="firstclimb-modal-cta" href="/">${ctaLabel}</a>`}
+        ${fallbackCfg ? `<a class="firstclimb-modal-secondary" href="/">${ctaLabel}</a>` : ''}
       </div>
     </div>
   `);
@@ -7816,6 +7898,7 @@ const state = {
   lastReferralLinkGeneratedEventKey: null,
   checkoutConfirmAccepted: false,
   activationDateTouched: false, // True once the user explicitly confirmed a start date from the cart's change-date modal
+  landingGuardFallback: null, // { requested: true, productId? } — set when the blocked user chose the standard-price pass
   checkoutConfirmPreviousFocus: null,
   checkoutConfirmPendingAfterEdit: false,
   // Test mode for success page
@@ -10033,6 +10116,7 @@ const translations = {
     'landing15day.existingCustomer.title': 'Du har allerede brugt din prøveperiode',
     'landing15day.existingCustomer.body': 'Prøveperioden (Første 15 Dage) kan kun købes én gang pr. konto, og {email} har allerede brugt den. Du er stadig velkommen til at klatre. Vælg et af vores andre produkter.',
     'landing15day.existingCustomer.cta': 'Se andre adgangsmuligheder',
+    'landing15day.existingCustomer.swapCta': 'Køb til normalpris',
     'faq.firstclimb.included.q': 'Hvad er inkluderet i dagsbilletten?',
     'faq.firstclimb.included.a': 'Bliv så længe du vil i alle Boulders haller, plus lejesko og kalk. Ingen skjulte gebyrer.',
     'faq.firstclimb.eligibility.q': 'Hvem kan købe dagsbilletten?',
@@ -10451,6 +10535,7 @@ const translations = {
     'landing15day.existingCustomer.title': "You've already used your 15-day pass",
     'landing15day.existingCustomer.body': "The 15-day trial pass (Første 15 Dage) is a one-per-customer offer, and {email} has already used it. You're still welcome to climb. Pick one of our other products.",
     'landing15day.existingCustomer.cta': 'See other entry options',
+    'landing15day.existingCustomer.swapCta': 'Buy at regular price',
     'faq.firstclimb.included.q': "What's included in the day ticket?",
     'faq.firstclimb.included.a': 'Stay as long as you like at any Boulders gym, plus rental shoes and chalk. No hidden fees.',
     'faq.firstclimb.eligibility.q': 'Who can buy the day ticket?',
@@ -10578,6 +10663,7 @@ const translations = {
     'landing15day.existingCustomer.title': 'Du hast deinen 15-Tage-Pass bereits genutzt',
     'landing15day.existingCustomer.body': 'Der 15-Tage-Pass (Første 15 Dage) kann nur einmal pro Konto gekauft werden, und {email} hat ihn bereits genutzt. Du kannst trotzdem klettern. Wähle eines unserer anderen Produkte.',
     'landing15day.existingCustomer.cta': 'Andere Zugangsoptionen ansehen',
+    'landing15day.existingCustomer.swapCta': 'Zum Normalpreis kaufen',
     'faq.firstclimb.included.q': 'Was ist in der Tageskarte enthalten?',
     'faq.firstclimb.included.a': 'Bleib so lange du willst in allen Boulders-Hallen, dazu Leihschuhe und Chalk. Keine versteckten Gebühren.',
     'faq.firstclimb.eligibility.q': 'Wer kann die Tageskarte kaufen?',
@@ -17151,6 +17237,28 @@ function handleGlobalClick(event) {
       state.checkoutConfirmAccepted = true;
       closeCheckoutConfirmModal();
       handleCheckout();
+      break;
+    }
+    case 'landing-guard-swap': {
+      event.preventDefault();
+      // The guard verdict for this page load is void: the user is buying the
+      // non-guarded standard-price product instead.
+      state.landingGuardFallback = { requested: true };
+      state.landingGuardPromise = Promise.resolve({ blocked: false });
+      const blockerModal = document.getElementById('firstclimbBlockerModal');
+      if (blockerModal) blockerModal.style.display = 'none';
+      document.querySelectorAll('[data-action="submit-checkout"]').forEach((btn) => {
+        btn.disabled = false;
+        btn.style.pointerEvents = '';
+        btn.style.opacity = '';
+      });
+      try { refreshLoginUI(); } catch (_) {}
+      const fallbackProduct = resolveGuardFallbackProduct();
+      if (fallbackProduct) {
+        applyGuardFallbackProduct(fallbackProduct);
+      }
+      // No product yet (blocked before the catalog loaded): the gym-step
+      // auto-select honors landingGuardFallback.requested and picks it there.
       break;
     }
     case 'close-activation-modal': {

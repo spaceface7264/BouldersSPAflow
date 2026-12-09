@@ -14399,6 +14399,8 @@ main {
 
 .firstclimb-modal-actions {
     display: flex;
+    flex-direction: column;
+    gap: 10px;
 }
 
 .firstclimb-modal-cta {
@@ -14422,6 +14424,30 @@ main {
 .firstclimb-modal-cta:hover {
     transform: translateY(-1px);
     filter: brightness(1.05);
+}
+
+.firstclimb-modal-cta {
+    border: none;
+    cursor: pointer;
+}
+
+.firstclimb-modal-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    border-radius: 999px;
+    border: 1px solid var(--color-item-border);
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+    text-decoration: none;
+    transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.firstclimb-modal-secondary:hover {
+    border-color: var(--color-brand-accent);
+    color: #fff;
 }
 
 /* /99kr offer banner — fixed strip directly below the site header.
