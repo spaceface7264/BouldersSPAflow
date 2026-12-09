@@ -342,6 +342,9 @@ function updatePunchCardPaymentOverview() {
     DOM.payNow.textContent = isBlackWeekCart()
       ? formatBlackWeekKr(payNowAmount)
       : formatCurrencyHalfKrone(payNowAmount);
+    // Hide the 15-day pass strikethrough row if the user switched to a punch card.
+    const payNowWas = document.querySelector('.payment-paynow-was');
+    if (payNowWas) payNowWas.style.display = 'none';
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
     const periodElement = payNowRow?.querySelector('.payment-label-period');
     if (periodElement) periodElement.textContent = '';
@@ -6474,6 +6477,9 @@ function renderProductsFromAPI({ force = false } = {}) {
       : (hasDiscountedPlanPrice ? formatPriceHalfKrone(roundToHalfKrone(productOriginalPriceDKK)) : '');
     const effectiveDisplayPrice = isFirstMonthCampaignPricing ? campaignIntroPriceDisplay : (price > 0 ? formatPriceHalfKrone(roundToHalfKrone(price)) : 'FREE');
     const showPriceUnit = isFirstMonthCampaignPricing || price > 0;
+    const planDiscountPercent = hasDiscountedPlanPrice
+      ? Math.round((1 - (price / productOriginalPriceDKK)) * 100)
+      : 0;
     
     // Get description - use externalDescription if available, otherwise fall back to description
     // Do not show product number as fallback
@@ -6513,6 +6519,9 @@ function renderProductsFromAPI({ force = false } = {}) {
             ${showPriceUnit ? `<span class="price-unit">${priceUnit}</span>` : ''}
             ${originalPriceDisplay
               ? `<span class="price-original">${originalPriceDisplay} ${priceUnit}</span>`
+              : ''}
+            ${planDiscountPercent > 0
+              ? `<span class="price-discount-badge">-${planDiscountPercent}%</span>`
               : ''}
           </div>
           ${descriptionHtml ? `<div class="plan-description">${descriptionHtml}</div>` : ''}
@@ -20932,7 +20941,32 @@ function updatePaymentOverview() {
   if (DOM.payNow) {
     const amountText = formatCurrencyHalfKrone(state.totals.payNowAmount);
     DOM.payNow.textContent = isCampaignPayNowPending ? '—' : amountText;
-    
+
+    // 15-day pass campaign price: show the catalog original struck through with % off.
+    // Display only — coupon discounts keep using the subtotal/discount rows instead.
+    const paynowStack = DOM.payNow.closest('.payment-paynow-amount-stack');
+    let passWasRow = paynowStack?.querySelector('.payment-paynow-was');
+    const passProduct = currentProductForLabelCheck || productFromOrder;
+    const passCatalogKr = is15DayPass ? roundToHalfKrone(getProductPriceCents(passProduct || {}) / 100) : 0;
+    const passOriginalKr = is15DayPass && !isCampaignPayNowPending && !payNowBreakdown.hasDiscount && passCatalogKr > 0
+      ? getPlanCardOriginalPrice(passProduct, passCatalogKr)
+      : null;
+    if (paynowStack && Number.isFinite(passOriginalKr) && passOriginalKr > passCatalogKr) {
+      if (!passWasRow) {
+        passWasRow = document.createElement('span');
+        passWasRow.className = 'payment-paynow-was';
+        paynowStack.insertBefore(passWasRow, DOM.payNow);
+      }
+      const passPct = Math.round((1 - (passCatalogKr / passOriginalKr)) * 100);
+      passWasRow.innerHTML = sanitizeHTML(
+        `<span class="price-original">${formatPriceHalfKrone(passOriginalKr)} kr.</span>` +
+        (passPct > 0 ? `<span class="price-discount-badge">-${passPct}%</span>` : '')
+      );
+      passWasRow.style.display = '';
+    } else if (passWasRow) {
+      passWasRow.style.display = 'none';
+    }
+
     // Add period after "Pay now" label but before amount
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
     ensurePayNowLogicTooltip(payNowRow);
@@ -30362,6 +30396,10 @@ function getPlanCardOriginalPrice(product, discountedPriceDKK) {
 
 function getPlanCardOriginalPriceFallbackDKK(product) {
   if (!product || isFitnessMembership(product)) return 0;
+  // Standard 15-day pass price (BRP catalog anchor; keep in sync with the
+  // regular price configured in BRP). BRP API3 sends only the discounted
+  // amount during campaigns, so the original cannot come from the API.
+  if (has15DayPassLabel(product)) return 350;
   const text = [
     product?.name,
     product?.externalDescription,
