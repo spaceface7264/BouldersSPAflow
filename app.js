@@ -20952,7 +20952,7 @@ function updatePaymentOverview() {
         periodElement.textContent = '';
         if (activationRow) {
           activationRow.innerHTML = sanitizeHTML(
-            `<span class="activation-period-dates">(${billingPeriodText})</span>`
+            `<span class="activation-period-dates">${billingPeriodText}</span>`
             + `<button type="button" class="change-date-link" data-action="change-activation-date">${t('activationDate.changeCta')}</button>`
           );
           activationRow.style.display = '';
