@@ -17128,7 +17128,7 @@ function handleGlobalClick(event) {
       closeCheckoutConfirmModal();
       state.checkoutConfirmPendingAfterEdit = true;
       // Reuse the same change handler so the date input is shown when needed
-      handleChangeActivationDate();
+      handleChangeActivationDate({ preferPickDate: true });
       break;
     }
     case 'checkout-confirm-continue': {
@@ -18263,7 +18263,7 @@ function handleEditCart() {
   updateMainSubtitle();
 }
 
-async function handleChangeActivationDate() {
+async function handleChangeActivationDate({ preferPickDate = false } = {}) {
   // Open the same activation modal in-place (no step navigation)
   const nowRadio = document.getElementById('activationDateNow');
   const pickRadio = document.getElementById('activationDatePick');
@@ -18279,6 +18279,16 @@ async function handleChangeActivationDate() {
       dateInput.min = todayStr;
       dateInput.value = state.subscriptionStartDate < todayStr ? todayStr : state.subscriptionStartDate;
       state.subscriptionStartDate = dateInput.value;
+    }
+  } else if (preferPickDate) {
+    // Opened via the confirm modal's Edit: the user is here to pick a date, so
+    // preselect the date option with today prefilled. State commits on Fortsæt.
+    if (pickRadio) pickRadio.checked = true;
+    if (pickerWrap) pickerWrap.hidden = false;
+    if (dateInput) {
+      const todayStr = getTodayLocalDateString();
+      dateInput.min = todayStr;
+      if (!dateInput.value || dateInput.value < todayStr) dateInput.value = todayStr;
     }
   } else {
     if (nowRadio) nowRadio.checked = true;
