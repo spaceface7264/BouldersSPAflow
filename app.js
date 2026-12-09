@@ -4872,6 +4872,7 @@ async function loadProductsFromAPI() {
   const isFreeTrialLandingRoute = activeLandingRoute?.componentName === 'LandingFreeTrial';
   const isFirstMonthFreeLandingRoute = activeLandingRoute?.componentName === 'LandingFirstMonthFree';
   const isFirstClimbLandingRoute = activeLandingRoute?.componentName === 'LandingFirstClimb';
+  const is15DayPassLandingRoute = activeLandingRoute?.componentName === 'Landing15DayPass';
   const isBlackWeekLandingRoute = activeLandingRoute?.componentName === 'LandingBlackWeek';
   const blackWeekWindowOpen = isBlackWeekWindowOpen();
   const displayLabelOptions = isFreeTrialLandingRoute
@@ -4882,6 +4883,10 @@ async function loadProductsFromAPI() {
         // Accept the firstclimb label itself as a visibility token so a BRP product
         // carrying only `firstclimb` (no Public/Secret/PublicCampaign) still passes.
         ? { allowedVisibilityLabels: ['firstclimb', 'secret', 'public', 'publiccampaign'] }
+        : is15DayPassLandingRoute
+          // Accept the 15_day_259 label itself as a visibility token so the BRP
+          // product carrying only `15_day_259` (no Public/Secret) still passes.
+          ? { allowedVisibilityLabels: ['15_day_259', 'secret', 'public', 'publiccampaign'] }
         // No 'secret' here: the window is open on every route, and 'secret' is how
         // landing-only products (e.g. the free trial) are kept off the main catalog.
         : isBlackWeekLandingRoute || blackWeekWindowOpen
