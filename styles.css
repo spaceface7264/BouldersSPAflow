@@ -9022,15 +9022,14 @@ body.firstclimb-flow .summary-edit-btn {
 }
 
 .change-date-link {
-    display: inline-block;
-    padding: 2px 10px;
-    border: 1px solid currentColor;
-    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
+    border: none;
     background: transparent;
     color: var(--color-accent, #a855f7);
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1.4;
+    line-height: 1;
     cursor: pointer;
     margin-left: 0;
 }
