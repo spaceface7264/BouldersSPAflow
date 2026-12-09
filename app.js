@@ -1513,7 +1513,7 @@ async function runLandingGuard(source) {
   state.authenticatedCustomer = null;
   state.authenticatedEmail = null;
   try { refreshLoginUI(); } catch (_) {}
-  blockFirstClimbExistingCustomer({ email: blockedEmail, source });
+  blockLandingExistingCustomer({ email: blockedEmail, source });
   return { blocked: true };
 }
 
@@ -1693,18 +1693,19 @@ async function applyAalborgMembershipDeeplink() {
 
 // firstclimb is a one-per-customer offer. Block only when we have positive
 // evidence of a prior purchase; never block on API/profile gaps.
-function blockFirstClimbExistingCustomer({ email, source } = {}) {
+function blockLandingExistingCustomer({ email, source } = {}) {
   const emailVal = (email || '').toLowerCase();
-  const title = (typeof t === 'function' && t('firstclimb.existingCustomer.title'))
+  const prefix = getActiveLandingGuard()?.i18nPrefix || 'firstclimb.existingCustomer';
+  const title = (typeof t === 'function' && t(`${prefix}.title`))
     || 'This offer is for new climbers only';
-  const baseBody = (typeof t === 'function' && t('firstclimb.existingCustomer.body'))
+  const baseBody = (typeof t === 'function' && t(`${prefix}.body`))
     || 'We already have a profile linked to your email {email}. You can still climb — pick one of our other products.';
   // Inline the email next to "your email" so it reads naturally. If we don't
   // have an email, strip the placeholder and the leading space before it.
   const body = emailVal
     ? baseBody.replace('{email}', emailVal)
     : baseBody.replace(/\s*\{email\}/g, '');
-  const ctaLabel = (typeof t === 'function' && t('firstclimb.existingCustomer.cta'))
+  const ctaLabel = (typeof t === 'function' && t(`${prefix}.cta`))
     || 'See other entry options';
   const closeLabel = (typeof t === 'function' && t('button.close')) || 'Close';
 
@@ -9965,6 +9966,10 @@ const translations = {
     'firstclimb.existingCustomer.title': 'Du har allerede brugt dette tilbud',
     'firstclimb.existingCustomer.body': 'Vores 99 kr dagsbillet kan kun købes én gang pr. konto, og {email} har allerede brugt tilbuddet. Du er stadig velkommen til at klatre — vælg et af vores andre produkter.',
     'firstclimb.existingCustomer.cta': 'Se andre adgangsmuligheder',
+    'landing15day.existingCustomer.block': 'Du har allerede brugt din prøveperiode.',
+    'landing15day.existingCustomer.title': 'Du har allerede brugt din prøveperiode',
+    'landing15day.existingCustomer.body': 'Prøveperioden (Første 15 Dage) kan kun købes én gang pr. konto, og {email} har allerede brugt den. Du er stadig velkommen til at klatre — vælg et af vores andre produkter.',
+    'landing15day.existingCustomer.cta': 'Se andre adgangsmuligheder',
     'faq.firstclimb.included.q': 'Hvad er inkluderet i dagsbilletten?',
     'faq.firstclimb.included.a': 'Bliv så længe du vil i alle Boulders haller, plus lejesko og kalk. Ingen skjulte gebyrer.',
     'faq.firstclimb.eligibility.q': 'Hvem kan købe dagsbilletten?',
@@ -10377,6 +10382,10 @@ const translations = {
     'firstclimb.existingCustomer.title': "You've already used this offer",
     'firstclimb.existingCustomer.body': "Our 99 kr day ticket is a one-per-customer offer, and {email} has already redeemed it. You're still welcome to climb — pick one of our other products.",
     'firstclimb.existingCustomer.cta': 'See other entry options',
+    'landing15day.existingCustomer.block': "You've already used your 15-day pass.",
+    'landing15day.existingCustomer.title': "You've already used your 15-day pass",
+    'landing15day.existingCustomer.body': "The 15-day trial pass (Første 15 Dage) is a one-per-customer offer, and {email} has already used it. You're still welcome to climb — pick one of our other products.",
+    'landing15day.existingCustomer.cta': 'See other entry options',
     'faq.firstclimb.included.q': "What's included in the day ticket?",
     'faq.firstclimb.included.a': 'Stay as long as you like at any Boulders gym, plus rental shoes and chalk. No hidden fees.',
     'faq.firstclimb.eligibility.q': 'Who can buy the day ticket?',
@@ -10498,6 +10507,10 @@ const translations = {
     'firstclimb.existingCustomer.title': 'Du hast dieses Angebot bereits genutzt',
     'firstclimb.existingCustomer.body': 'Unsere 99 kr Tageskarte gibt es einmal pro Konto, und {email} hat sie schon eingelöst. Du kannst trotzdem klettern — wähle eines unserer anderen Produkte.',
     'firstclimb.existingCustomer.cta': 'Andere Zugangsoptionen ansehen',
+    'landing15day.existingCustomer.block': 'Du hast deinen 15-Tage-Pass bereits genutzt.',
+    'landing15day.existingCustomer.title': 'Du hast deinen 15-Tage-Pass bereits genutzt',
+    'landing15day.existingCustomer.body': 'Der 15-Tage-Pass (Første 15 Dage) kann nur einmal pro Konto gekauft werden, und {email} hat ihn bereits genutzt. Du kannst trotzdem klettern — wähle eines unserer anderen Produkte.',
+    'landing15day.existingCustomer.cta': 'Andere Zugangsoptionen ansehen',
     'faq.firstclimb.included.q': 'Was ist in der Tageskarte enthalten?',
     'faq.firstclimb.included.a': 'Bleib so lange du willst in allen Boulders-Hallen, dazu Leihschuhe und Chalk. Keine versteckten Gebühren.',
     'faq.firstclimb.eligibility.q': 'Wer kann die Tageskarte kaufen?',
