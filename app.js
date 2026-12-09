@@ -1339,7 +1339,7 @@ async function refreshAuthenticatedCustomerForLandingGuard() {
       state.customerId = String(resolvedCustomerId);
       state.authenticatedCustomer = customerData;
     } catch (error) {
-      console.warn('[firstclimb] Could not refresh customer profile before eligibility check:', error);
+      console.warn('[landing guard] Could not refresh customer profile before eligibility check:', error);
     }
   })();
   try {
@@ -1410,7 +1410,7 @@ async function collectLandingGuardCustomerProductIds(customerId) {
   const purchaseHistoryVerified = valueCardsOk
     || receiptsOk
     || customerProfileHasValueCardHistory(customer);
-  console.log('[firstclimb] customer history product IDs collected:', {
+  console.log('[landing guard] customer history product IDs collected:', {
     customerId,
     ids: Array.from(ids),
     counts: {
@@ -1449,7 +1449,7 @@ async function customerHasLandingBlockingHistory(customerId) {
   }
   const { ids, errors, inlineBlocking } = await collectLandingGuardCustomerProductIds(customerId);
   if (inlineBlocking) return true;
-  if (errors.length) console.warn('[firstclimb] history fetch had partial errors:', errors);
+  if (errors.length) console.warn('[landing guard] history fetch had partial errors:', errors);
 
   const catalogProductId = getLandingCatalogProductId();
   if (catalogProductId && ids.has(catalogProductId)) {
@@ -1465,7 +1465,7 @@ async function customerHasLandingBlockingHistory(customerId) {
     let product = null;
     try { product = await resolveProductForLandingGuardCheck(id); } catch (_) {}
     if (product && productHasActiveBlockingLabel(product)) {
-      console.log('[firstclimb] blocking product detected in customer history:', { id, name: product?.name });
+      console.log('[landing guard] blocking product detected in customer history:', { id, name: product?.name });
       return true;
     }
   }
@@ -1498,7 +1498,7 @@ async function runLandingGuard(source) {
   try {
     hasBlockingHistory = await customerHasLandingBlockingHistory(customerIdForCheck);
   } catch (historyErr) {
-    console.warn(`[firstclimb] history check failed (${source}); allowing flow:`, historyErr);
+    console.warn(`[landing guard] history check failed (${source}); allowing flow:`, historyErr);
     hasBlockingHistory = false;
   }
 
@@ -1562,6 +1562,18 @@ async function advanceSingleProductLandingFromGym() {
       category: '15daypass',
       type: 'membership',
     });
+    // Mirror the plan-card click: mark the card selected and surface the
+    // activation-date choice (updateActivationDateSection no-ops without a
+    // selected card in the 15daypass category).
+    try {
+      const card = document.querySelector(`.plan-card[data-plan="15daypass-${product.id}"]`);
+      if (card) {
+        card.closest('.category-item')?.querySelectorAll('.plan-card').forEach((other) => {
+          other.classList.toggle('selected', other === card);
+        });
+        updateActivationDateSection('15daypass');
+      }
+    } catch (_) {}
   } else {
     const planId = `punch-${product.id}`;
     state.membershipPlanId = planId;
@@ -1710,7 +1722,7 @@ async function applyAalborgMembershipDeeplink() {
   }
 }
 
-// firstclimb is a one-per-customer offer. Block only when we have positive
+// Guarded landing routes are one-per-customer offers. Block only when we have positive
 // evidence of a prior purchase; never block on API/profile gaps.
 function blockLandingExistingCustomer({ email, source } = {}) {
   const emailVal = (email || '').toLowerCase();
@@ -24680,6 +24692,16 @@ function resolvePurchaseTrackingMetadata(order, storedOrder = null, storedCustom
   return metadata;
 }
 
+// purchase_99kr attribution must key on the FIRSTCLIMB labels specifically,
+// not the active route's guard labels — a /15dage order carries its own
+// blocking label and must never dual-fire the 99kr conversion event.
+const FIRSTCLIMB_PURCHASE_LABELS = Object.freeze(['første gang', 'firstclimb']);
+
+function productHasFirstclimbPurchaseLabel(product) {
+  const labels = Array.isArray(product?.productLabels) ? product.productLabels : [];
+  return labels.some((label) => FIRSTCLIMB_PURCHASE_LABELS.includes(normalizeGuardLabelName(label?.name)));
+}
+
 function orderHasFirstclimbBlockingProduct(order) {
   if (!order) return false;
   const lineGroups = [
@@ -24691,7 +24713,7 @@ function orderHasFirstclimbBlockingProduct(order) {
   for (const group of lineGroups) {
     if (!Array.isArray(group)) continue;
     for (const item of group) {
-      if (productHasActiveBlockingLabel(item?.product)) return true;
+      if (productHasFirstclimbPurchaseLabel(item?.product)) return true;
     }
   }
   return false;
@@ -28561,7 +28583,8 @@ function nextStep(fromStep) {
   // CRITICAL: When going from step 1 (gym selection), always go to step 2 (membership selection)
   // Never skip to any other step - this prevents navigation bugs
   if (currentStep === 1) {
-    // Single-product landing flows (/99kr, /15dage): skip step 2 entirely — auto-select the product and jump straight to the form/checkout step.
+    // Single-product landing flows (/99kr, /15dage): skip step 2 entirely —
+    // auto-select the product and jump straight to the form/checkout step.
     if (isAutoSelectLandingRoute()) {
       advanceSingleProductLandingFromGym();
       return;
