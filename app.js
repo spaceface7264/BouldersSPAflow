@@ -1522,10 +1522,10 @@ async function awaitLandingGuard() {
   return state.landingGuardPromise;
 }
 
-// firstclimb is a single-product flow. Once the gym is chosen we have everything
-// we need to skip the product-selection step and drop the user straight into the
-// form/checkout step with the value card already selected (quantity locked to 1).
-async function advanceFirstClimbFromGym() {
+// Single-product landing flows (/99kr, /15dage). Once the gym is chosen we
+// have everything we need to skip the product-selection step and drop the
+// user straight into the form/checkout step with the product already selected.
+async function advanceSingleProductLandingFromGym() {
   const guard = await awaitLandingGuard();
   if (guard.blocked) return;
 
@@ -1536,7 +1536,7 @@ async function advanceFirstClimbFromGym() {
 
   const product = (state.landingMatchedProducts || [])[0];
   if (!product) {
-    devWarn('[Landing Route] firstclimb auto-select aborted — no matched product');
+    devWarn('[Landing Route] single-product auto-select aborted — no matched product');
     state.currentStep = 2;
     showStep(2);
     updateStepIndicator();
@@ -1545,11 +1545,30 @@ async function advanceFirstClimbFromGym() {
     return;
   }
 
-  const planId = `punch-${product.id}`;
-  state.membershipPlanId = planId;
-  state.selectedProductId = product.id;
-  state.selectedProductType = 'punch-card';
-  state.valueCardQuantities.set(planId, 1);
+  // Same discriminator the catalog uses: subscriptions have priceWithInterval.
+  const isSubscription = product?.priceWithInterval?.price?.amount !== undefined;
+  if (isSubscription) {
+    // /15dage: mirror exactly what clicking the 15daypass plan card sets
+    // (handlePlanSelection: category '15daypass' → isMembership → 'membership').
+    const planId = `15daypass-${product.id}`;
+    state.membershipPlanId = planId;
+    state.selectedProductId = product.id;
+    state.selectedProductType = 'membership';
+    // select_item fires for the subscription flow only — /99kr tracking is
+    // intentionally unchanged (it never emitted select_item on auto-select).
+    trackSelectItemEvent({
+      product,
+      productId: product.id,
+      category: '15daypass',
+      type: 'membership',
+    });
+  } else {
+    const planId = `punch-${product.id}`;
+    state.membershipPlanId = planId;
+    state.selectedProductId = product.id;
+    state.selectedProductType = 'punch-card';
+    state.valueCardQuantities.set(planId, 1);
+  }
 
   // Form/checkout step (addons step 3 is always skipped in this codebase).
   state.currentStep = 4;
@@ -1562,7 +1581,7 @@ async function advanceFirstClimbFromGym() {
   setTimeout(() => scrollToTop(), 200);
 
   // Black Week: offer the coffee upsell on top of the form step.
-  // Continue/skip both re-assert step 4, leaving the firstclimb card intact.
+  // Continue/skip both re-assert step 4, leaving the selected card intact.
   maybeShowBlackWeekBoostUpsell();
 }
 
@@ -9221,7 +9240,7 @@ function applyConditionalSteps() {
     }
   }
 
-  // 1b) /99kr (firstclimb): the Access step is skipped, so hide it in the indicator too.
+  // 1b) Single-product landing flows: the Access step is skipped, so hide it in the indicator too.
   //     This collapses the indicator to Home Gym → Send.
   const accessStep = Array.from(document.querySelectorAll('.step .step-label'))
     .find((label) => {
@@ -9229,7 +9248,7 @@ function applyConditionalSteps() {
       return k === 'step.access';
     })?.closest('.step');
   if (accessStep) {
-    if (isFirstClimbRoute()) {
+    if (isAutoSelectLandingRoute()) {
       accessStep.classList.add('hidden');
       const prevConnector = accessStep.previousElementSibling;
       if (prevConnector && prevConnector.classList.contains('step-connector')) {
@@ -28542,10 +28561,9 @@ function nextStep(fromStep) {
   // CRITICAL: When going from step 1 (gym selection), always go to step 2 (membership selection)
   // Never skip to any other step - this prevents navigation bugs
   if (currentStep === 1) {
-    // /99kr (LandingFirstClimb): single-product flow. Skip step 2 entirely —
-    // auto-select the firstclimb value card and jump straight to the form/checkout step.
-    if (isFirstClimbRoute()) {
-      advanceFirstClimbFromGym();
+    // Single-product landing flows (/99kr, /15dage): skip step 2 entirely — auto-select the product and jump straight to the form/checkout step.
+    if (isAutoSelectLandingRoute()) {
+      advanceSingleProductLandingFromGym();
       return;
     }
     state.currentStep = 2;
@@ -29226,16 +29244,16 @@ function updateStepIndicator() {
 
   // Map state.currentStep to indicator step index
   // Default flow: Step 1 → 0 (Home Gym), Step 2 → 1 (Access), Step 4 → 2 (Send)
-  // /99kr flow: Access is hidden, so Step 1 → 0 (Home Gym), Step 4 → 1 (Send)
+  // Single-product landing flows (/99kr, /15dage): Access is hidden, so Step 1 → 0 (Home Gym), Step 4 → 1 (Send)
   // Step 3 is always skipped (Boost is hidden); Step 5 hides the indicator (handled above).
-  const firstClimbFlow = isFirstClimbRoute();
+  const singleProductFlow = isAutoSelectLandingRoute();
   let visibleCurrentIndex = -1;
   if (state.currentStep === 1) {
     visibleCurrentIndex = 0;
-  } else if (state.currentStep === 2 && !firstClimbFlow) {
+  } else if (state.currentStep === 2 && !singleProductFlow) {
     visibleCurrentIndex = 1;
   } else if (state.currentStep === 4) {
-    visibleCurrentIndex = firstClimbFlow ? 1 : 2;
+    visibleCurrentIndex = singleProductFlow ? 1 : 2;
   } else {
     // For step 5 or any other step, hide indicator (already handled above)
     return;
