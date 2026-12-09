@@ -9021,7 +9021,7 @@ body.firstclimb-flow .summary-edit-btn {
     min-width: 0;
 }
 
-.payment-overview-paynow-row .change-date-link {
+.change-date-link {
     display: inline-block;
     padding: 2px 10px;
     border: 1px solid currentColor;
@@ -9032,11 +9032,21 @@ body.firstclimb-flow .summary-edit-btn {
     font-weight: 600;
     line-height: 1.4;
     cursor: pointer;
-    margin-left: 6px;
+    margin-left: 0;
 }
 
-.payment-overview-paynow-row .change-date-link:hover {
+.change-date-link:hover {
     opacity: 0.8;
+}
+
+.cart-activation-period {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    margin: 2px 0 12px;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-secondary);
 }
 
 .payment-overview-paynow-row .payment-amount {

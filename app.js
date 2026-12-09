@@ -345,6 +345,9 @@ function updatePunchCardPaymentOverview() {
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
     const periodElement = payNowRow?.querySelector('.payment-label-period');
     if (periodElement) periodElement.textContent = '';
+    // Punch-card cart has no activation window: hide the 15-day pass date row.
+    const activationRow = document.querySelector('.cart-activation-period');
+    if (activationRow) activationRow.style.display = 'none';
   }
 
   const payNowIncludesEl = document.querySelector('[data-summary-field="pay-now-includes"]');
@@ -20943,9 +20946,19 @@ function updatePaymentOverview() {
           label.parentNode.insertBefore(periodElement, DOM.payNow);
         }
       }
+      const activationRow = document.querySelector('.cart-activation-period');
       if (is15DayPass) {
-        periodElement.innerHTML = `(${billingPeriodText}) <button type="button" class="change-date-link" data-action="change-activation-date">${t('activationDate.changeCta')}</button>`;
+        // Dates + change CTA live on their own line under the Hjemmehal row.
+        periodElement.textContent = '';
+        if (activationRow) {
+          activationRow.innerHTML = sanitizeHTML(
+            `<span class="activation-period-dates">(${billingPeriodText})</span>`
+            + `<button type="button" class="change-date-link" data-action="change-activation-date">${t('activationDate.changeCta')}</button>`
+          );
+          activationRow.style.display = '';
+        }
       } else {
+        if (activationRow) activationRow.style.display = 'none';
         periodElement.textContent = `(${billingPeriodText})`;
       }
     } else if (payNowRow) {
@@ -20954,6 +20967,8 @@ function updatePaymentOverview() {
       if (periodElement) {
         periodElement.textContent = '';
       }
+      const activationRow = document.querySelector('.cart-activation-period');
+      if (activationRow) activationRow.style.display = 'none';
     }
     
     // Verify this matches payment window price (only if order data is available)
