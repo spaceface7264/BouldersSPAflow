@@ -9016,20 +9016,21 @@ body.firstclimb-flow .summary-edit-btn {
 }
 
 .payment-overview-paynow-row .change-date-link {
-    background: none;
-    border: none;
+    display: inline-block;
+    padding: 2px 10px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    background: transparent;
     color: var(--color-accent, #a855f7);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
     cursor: pointer;
-    font-size: inherit;
-    padding: 0 0 0 4px;
-    text-decoration: underline;
+    margin-left: 6px;
 }
 
 .payment-overview-paynow-row .change-date-link:hover {
-    color: #c084fc;
-    margin-left: 0;
-    vertical-align: baseline;
-    display: inline;
+    opacity: 0.8;
 }
 
 .payment-overview-paynow-row .payment-amount {

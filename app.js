@@ -1562,16 +1562,16 @@ async function advanceSingleProductLandingFromGym() {
       category: '15daypass',
       type: 'membership',
     });
-    // Mirror the plan-card click: mark the card selected and surface the
-    // activation-date choice (updateActivationDateSection no-ops without a
-    // selected card in the 15daypass category).
+    // Mark the card selected like a real click would — the cart's change-date
+    // link and the checkout confirm gate both key off `.plan-card.selected`.
+    // Deliberately NO activation-date modal here: the date defaults to "today",
+    // is editable from the cart, and is confirmed at checkout if untouched.
     try {
       const card = document.querySelector(`.plan-card[data-plan="15daypass-${product.id}"]`);
       if (card) {
         card.closest('.category-item')?.querySelectorAll('.plan-card').forEach((other) => {
           other.classList.toggle('selected', other === card);
         });
-        updateActivationDateSection('15daypass');
       }
     } catch (_) {}
   } else {
@@ -7803,6 +7803,7 @@ const state = {
   subscriptionStartDate: null,
   lastReferralLinkGeneratedEventKey: null,
   checkoutConfirmAccepted: false,
+  activationDateTouched: false, // True once the user explicitly confirmed a start date from the cart's change-date modal
   checkoutConfirmPreviousFocus: null,
   checkoutConfirmPendingAfterEdit: false,
   // Test mode for success page
@@ -9720,6 +9721,7 @@ const translations = {
     'activationDate.hint': 'Vælg en dato i dag eller i fremtiden.',
     'activationDate.lastDay': 'Sidste gyldige dag: {date}',
     'activationDate.change': 'Ændre',
+    'activationDate.changeCta': 'Ændre startdato',
     'activationDate.changeFailed': 'Kunne ikke ændre datoen. Gennemfør din køb eller start forfra.',
     'activationConfirm.title': 'Bekræft dit valg',
     'activationConfirm.subtitle': 'Bekræft hvornår din prøveperiode skal starte, før du går til betaling.',
@@ -10094,6 +10096,7 @@ const translations = {
     'activationDate.hint': 'Select a date today or in the future.',
     'activationDate.lastDay': 'Last valid day: {date}',
     'activationDate.change': 'Change',
+    'activationDate.changeCta': 'Change start date',
     'activationDate.changeFailed': 'Unable to change date. Please complete your purchase or start over.',
     'activationConfirm.title': 'Confirm your selection',
     'activationConfirm.subtitle': 'Please confirm when your pass should start before continuing to checkout.',
@@ -10498,6 +10501,7 @@ const translations = {
     'activationDate.hint': 'Wählen Sie ein Datum heute oder in der Zukunft.',
     'activationDate.lastDay': 'Letzter gültiger Tag: {date}',
     'activationDate.change': 'Ändern',
+    'activationDate.changeCta': 'Startdatum ändern',
     'activationDate.changeFailed': 'Datum konnte nicht geändert werden. Bitte schließen Sie Ihren Kauf ab oder starten Sie neu.',
     'activationConfirm.title': 'Auswahl bestätigen',
     'activationConfirm.subtitle': 'Bitte bestätigen Sie, wann Ihr Pass starten soll, bevor Sie zur Zahlung fortfahren.',
@@ -17043,7 +17047,7 @@ function handleGlobalClick(event) {
         document.querySelector('[data-category="15daypass"] .plan-card.selected') ||
         document.querySelector('[data-category="freetrial"] .plan-card.selected') ||
         (state.selectedProductId && (state.dayPassSubscriptions || []).some(p => String(p.id) === String(state.selectedProductId)));
-      if (is15DayPassSelected && !state.checkoutConfirmAccepted) {
+      if (is15DayPassSelected && !state.checkoutConfirmAccepted && !state.activationDateTouched) {
         openCheckoutConfirmModal();
         break;
       }
@@ -17093,6 +17097,7 @@ function handleGlobalClick(event) {
           nextStep();
         }
       } else {
+        state.activationDateTouched = true;
         // Immediately reflect the newly selected date in UI
         updatePaymentOverview();
         // If the user is editing from checkout confirmation flow, re-open confirmation
@@ -20929,7 +20934,7 @@ function updatePaymentOverview() {
         }
       }
       if (is15DayPass) {
-        periodElement.innerHTML = `(${billingPeriodText}) <button type="button" class="change-date-link" data-action="change-activation-date">${t('activationDate.change')}</button>`;
+        periodElement.innerHTML = `(${billingPeriodText}) <button type="button" class="change-date-link" data-action="change-activation-date">${t('activationDate.changeCta')}</button>`;
       } else {
         periodElement.textContent = `(${billingPeriodText})`;
       }
