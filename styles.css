@@ -9042,9 +9042,13 @@ body.firstclimb-flow .summary-edit-btn {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px 8px;
-    margin: 2px 0 12px;
-    font-size: var(--font-size-xs);
+    gap: 6px;
+    /* Third line of the product cluster: .cart-items ends with 20px margin,
+       -14px nets the same ~6px rhythm as the Hjemmehal line above it. The
+       16px section break before "Betal nu" comes from .payment-overview. */
+    margin: -14px 0 0;
+    font-size: var(--font-size-sm);
+    font-weight: 500;
     color: var(--color-text-secondary);
 }
 

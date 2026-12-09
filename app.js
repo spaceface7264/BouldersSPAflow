@@ -9725,6 +9725,7 @@ const translations = {
     'activationDate.lastDay': 'Sidste gyldige dag: {date}',
     'activationDate.change': 'Ændre',
     'activationDate.changeCta': 'Vælg startdato',
+    'activationDate.periodLabel': 'Periode:',
     'activationDate.changeFailed': 'Kunne ikke ændre datoen. Gennemfør din køb eller start forfra.',
     'activationConfirm.title': 'Bekræft dit valg',
     'activationConfirm.subtitle': 'Bekræft hvornår din prøveperiode skal starte, før du går til betaling.',
@@ -10100,6 +10101,7 @@ const translations = {
     'activationDate.lastDay': 'Last valid day: {date}',
     'activationDate.change': 'Change',
     'activationDate.changeCta': 'Choose start date',
+    'activationDate.periodLabel': 'Period:',
     'activationDate.changeFailed': 'Unable to change date. Please complete your purchase or start over.',
     'activationConfirm.title': 'Confirm your selection',
     'activationConfirm.subtitle': 'Please confirm when your pass should start before continuing to checkout.',
@@ -10505,6 +10507,7 @@ const translations = {
     'activationDate.lastDay': 'Letzter gültiger Tag: {date}',
     'activationDate.change': 'Ändern',
     'activationDate.changeCta': 'Startdatum wählen',
+    'activationDate.periodLabel': 'Zeitraum:',
     'activationDate.changeFailed': 'Datum konnte nicht geändert werden. Bitte schließen Sie Ihren Kauf ab oder starten Sie neu.',
     'activationConfirm.title': 'Auswahl bestätigen',
     'activationConfirm.subtitle': 'Bitte bestätigen Sie, wann Ihr Pass starten soll, bevor Sie zur Zahlung fortfahren.',
@@ -20952,7 +20955,8 @@ function updatePaymentOverview() {
         periodElement.textContent = '';
         if (activationRow) {
           activationRow.innerHTML = sanitizeHTML(
-            `<span class="activation-period-dates">${billingPeriodText}</span>`
+            `<span class="activation-period-label">${t('activationDate.periodLabel')}</span>`
+            + `<span class="activation-period-dates">${billingPeriodText}</span>`
             + `<button type="button" class="change-date-link" data-action="change-activation-date" aria-label="${t('activationDate.changeCta')}">`
             + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
             + '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'
