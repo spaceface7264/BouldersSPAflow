@@ -2684,6 +2684,7 @@ html[data-landing-route] .category-item {
 html[data-landing-route="LandingFirstMonthFree"] .category-item[data-category="campaign"],
 html[data-landing-route="LandingFreeTrial"] .category-item[data-category="freetrial"],
 html[data-landing-route="LandingFirstClimb"] .category-item[data-category="firstclimb"],
+html[data-landing-route="Landing15DayPass"] .category-item[data-category="15daypass"],
 html[data-landing-route="LandingBlackWeek"] .category-item[data-category="blackweek"] {
     display: block;
 }

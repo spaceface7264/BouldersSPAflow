@@ -604,6 +604,25 @@ const LANDING_ROUTE_CONFIG = Object.freeze({
     componentName: 'LandingFirstClimb',
     labelKey: 'firstclimb',
     mode: 'single',
+    autoSelect: true,
+    guard: Object.freeze({
+      // Canonical blocking label is `Første Gang` (BRP admin); legacy
+      // `firstclimb` kept defensively. Matched NFC-normalized + lowercased.
+      blockingLabels: Object.freeze(['første gang', 'firstclimb']),
+      i18nPrefix: 'firstclimb.existingCustomer',
+    }),
+  }),
+  '/15dage': Object.freeze({
+    componentName: 'Landing15DayPass',
+    labelKey: '15_day_259',
+    mode: 'single',
+    autoSelect: true,
+    guard: Object.freeze({
+      // One per customer: any product carrying this BRP label consumes
+      // the allowance (today: subscription product 859 only).
+      blockingLabels: Object.freeze(['15_day_259']),
+      i18nPrefix: 'landing15day.existingCustomer',
+    }),
   }),
   '/black-week': Object.freeze({
     componentName: 'LandingBlackWeek',
@@ -615,6 +634,7 @@ const NON_INDEXABLE_PATHS = Object.freeze(new Set([
   '/freetrial',
   '/membership-offer',
   '/99kr',
+  '/15dage',
   '/black-week',
   '/fitness',
   '/single-gym',
