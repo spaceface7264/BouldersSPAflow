@@ -6664,6 +6664,9 @@ function renderProductsFromAPI({ force = false } = {}) {
     if (activeLandingRoute?.componentName === 'LandingFirstMonthFree') {
       return document.querySelector('[data-category="campaign"] .plans-list');
     }
+    if (activeLandingRoute?.componentName === 'Landing15DayPass') {
+      return document.querySelector('[data-category="15daypass"] .plans-list');
+    }
     return document.querySelector('[data-category="membership"] .plans-list');
   };
   const hideNonLandingCategories = () => {
@@ -6679,7 +6682,9 @@ function renderProductsFromAPI({ force = false } = {}) {
           ? document.querySelector('[data-category="blackweek"]')
           : activeLandingRoute?.componentName === 'LandingFirstMonthFree'
             ? document.querySelector('[data-category="campaign"]')
-            : document.querySelector('[data-category="membership"]');
+            : activeLandingRoute?.componentName === 'Landing15DayPass'
+              ? document.querySelector('[data-category="15daypass"]')
+              : document.querySelector('[data-category="membership"]');
     if (targetCategory) {
       targetCategory.style.display = '';
       targetCategory.classList.add('expanded', 'selected');
@@ -6733,6 +6738,11 @@ function renderProductsFromAPI({ force = false } = {}) {
     renderLandingCards((products || []).slice(0, 1));
     devLog('[Landing Route] Rendering LandingFirstClimb');
   };
+  const Landing15DayPass = (products) => {
+    hideNonLandingCategories();
+    renderLandingCards((products || []).slice(0, 1));
+    devLog('[Landing Route] Rendering Landing15DayPass');
+  };
   const LandingBlackWeek = () => {
     hideNonLandingCategories();
     renderBlackWeekPromoEntry(); // ensures main-catalog promo stays hidden on this route
@@ -6750,6 +6760,8 @@ function renderProductsFromAPI({ force = false } = {}) {
       LandingFirstMonthFree(landingMatchedProducts);
     } else if (activeLandingRoute.componentName === 'LandingFirstClimb') {
       LandingFirstClimb(landingMatchedProducts);
+    } else if (activeLandingRoute.componentName === 'Landing15DayPass') {
+      Landing15DayPass(landingMatchedProducts);
     } else if (activeLandingRoute.componentName === 'LandingBlackWeek') {
       LandingBlackWeek();
     } else {
