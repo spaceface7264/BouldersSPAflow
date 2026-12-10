@@ -5148,6 +5148,17 @@ body.blackweek-flow .bw-cart-note {
     align-self: center;
 }
 
+/* Cart pay-now variant: soft outlined pill ("Spar 91 kr.") instead of the
+   solid plan-card badge. */
+.price-discount-badge--save {
+    color: var(--color-brand-accent, #f0f);
+    background: rgba(240, 0, 240, 0.1);
+    border: 1px solid rgba(240, 0, 240, 0.45);
+    border-radius: 999px;
+    padding: 2px 10px;
+    align-self: center;
+}
+
 .plan-description {
     font-size: var(--font-size-base);
     color: var(--color-text-muted);
@@ -9022,6 +9033,46 @@ body.firstclimb-flow .summary-edit-btn {
     justify-content: space-between;
     align-items: baseline;
     gap: 8px;
+}
+
+/* One-off purchases (15-day pass): label + sub-label stacked left, price
+   block right. Grid instead of a DOM wrapper so the non-15day flex layout
+   and the period-element insertion logic stay untouched. */
+.payment-overview-paynow-row.paynow-oneoff {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+    align-items: start;
+}
+
+.paynow-oneoff .payment-label {
+    grid-column: 1;
+    grid-row: 1;
+    font-weight: 700;
+}
+
+.paynow-oneoff .paynow-sublabel {
+    grid-column: 1;
+    grid-row: 2;
+    font-size: var(--font-size-xs);
+    font-weight: 400;
+    color: var(--color-text-secondary);
+    margin-top: 2px;
+}
+
+.paynow-oneoff .payment-label-period {
+    display: none;
+}
+
+.paynow-oneoff .payment-paynow-amount-stack {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+}
+
+.paynow-oneoff .payment-amount {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.15;
 }
 
 .payment-overview-paynow-row .payment-label {
