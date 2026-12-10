@@ -5141,7 +5141,7 @@ body.blackweek-flow .bw-cart-note {
     font-weight: 700;
     line-height: 1.2;
     color: #000;
-    background: #f0f;
+    background: var(--color-brand-accent, #f0f);
     padding: 2px 6px;
     border-radius: 4px;
     margin-left: 6px;

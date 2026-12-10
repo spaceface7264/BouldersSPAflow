@@ -15298,6 +15298,7 @@ function handleLogout() {
   state.fullOrder = null;
   state.billingPeriod = '';
   state.subscriptionStartDate = null;
+  state.activationDateTouched = false;
   state.discountCode = null;
   state.discountApplied = false;
   setPaymentOutcome('none');
@@ -21529,6 +21530,9 @@ function resetOrderStateForProductChange(reason = 'product-change') {
   state.addonIds.clear();
   state.cartItems = [];
   state.valueCardQuantities.clear();
+  // A date confirmed for the previous product says nothing about the new one:
+  // the checkout confirm modal must re-appear until the user chooses again.
+  state.activationDateTouched = false;
 
   // Deselect addon cards in UI so they match cleared addonIds
   document.querySelectorAll('.addon-card.selected, .plan-card.addon-card.selected').forEach((card) => {
