@@ -128,6 +128,27 @@ function getTodayLocalDateString() {
   return `${year}-${month}-${day}`;
 }
 
+// 15-day-pass activation can be postponed at most this far (local calendar).
+const ACTIVATION_DATE_MAX_DAYS_AHEAD = 30;
+
+function getActivationDateMaxLocalDateString() {
+  const d = new Date();
+  d.setDate(d.getDate() + ACTIVATION_DATE_MAX_DAYS_AHEAD);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// Clamp a YYYY-MM-DD string into [today, today + max-ahead].
+function clampActivationDateString(value) {
+  const todayStr = getTodayLocalDateString();
+  const maxStr = getActivationDateMaxLocalDateString();
+  if (!value || value < todayStr) return todayStr;
+  if (value > maxStr) return maxStr;
+  return value;
+}
+
 /** BRP API3 CurrencyOut.amount is always in minor units (øre). */
 function extractCurrencyOutKr(currencyOut) {
   if (currencyOut == null) return 0;
@@ -16072,7 +16093,7 @@ function updateActivationDatePeriodHint() {
   const pickRadio = document.getElementById('activationDatePick');
   const todayStr = getTodayLocalDateString();
   const startStr = (pickRadio?.checked && dateInput?.value) ? dateInput.value : todayStr;
-  const normalizedStart = startStr < todayStr ? todayStr : startStr;
+  const normalizedStart = clampActivationDateString(startStr);
 
   const startDate = new Date(`${normalizedStart}T12:00:00`);
   if (isNaN(startDate.getTime())) {
@@ -16291,12 +16312,14 @@ function updateActivationDateSection(category) {
     }
 
     dateInput.min = getTodayLocalDateString();
+    dateInput.max = getActivationDateMaxLocalDateString();
     if (nowRadio?.checked) {
       state.subscriptionStartDate = null;
       pickerWrap.hidden = true;
     } else {
       pickerWrap.hidden = false;
       if (dateInput.value) {
+        dateInput.value = clampActivationDateString(dateInput.value);
         state.subscriptionStartDate = dateInput.value;
       } else {
         dateInput.value = getTodayLocalDateString();
@@ -17180,8 +17203,11 @@ function handleGlobalClick(event) {
       if (dateInput) {
         const todayStr = getTodayLocalDateString();
         dateInput.min = todayStr;
+        dateInput.max = getActivationDateMaxLocalDateString();
         if (!dateInput.value) {
           dateInput.value = todayStr;
+        } else {
+          dateInput.value = clampActivationDateString(dateInput.value);
         }
         state.subscriptionStartDate = dateInput.value;
       }
@@ -17193,7 +17219,10 @@ function handleGlobalClick(event) {
       const dateInput = document.getElementById('activationDateInput');
       const pickRadio = document.getElementById('activationDatePick');
       if (pickRadio?.checked && dateInput?.value) {
-        state.subscriptionStartDate = dateInput.value;
+        // Typed dates bypass the picker's min/max UI — clamp before committing.
+        const clamped = clampActivationDateString(dateInput.value);
+        if (clamped !== dateInput.value) dateInput.value = clamped;
+        state.subscriptionStartDate = clamped;
       } else {
         state.subscriptionStartDate = null;
       }
@@ -18404,9 +18433,9 @@ async function handleChangeActivationDate({ preferPickDate = false } = {}) {
     if (pickRadio) pickRadio.checked = true;
     if (pickerWrap) pickerWrap.hidden = false;
     if (dateInput) {
-      const todayStr = getTodayLocalDateString();
-      dateInput.min = todayStr;
-      dateInput.value = state.subscriptionStartDate < todayStr ? todayStr : state.subscriptionStartDate;
+      dateInput.min = getTodayLocalDateString();
+      dateInput.max = getActivationDateMaxLocalDateString();
+      dateInput.value = clampActivationDateString(state.subscriptionStartDate);
       state.subscriptionStartDate = dateInput.value;
     }
   } else if (preferPickDate) {
@@ -18415,9 +18444,9 @@ async function handleChangeActivationDate({ preferPickDate = false } = {}) {
     if (pickRadio) pickRadio.checked = true;
     if (pickerWrap) pickerWrap.hidden = false;
     if (dateInput) {
-      const todayStr = getTodayLocalDateString();
-      dateInput.min = todayStr;
-      if (!dateInput.value || dateInput.value < todayStr) dateInput.value = todayStr;
+      dateInput.min = getTodayLocalDateString();
+      dateInput.max = getActivationDateMaxLocalDateString();
+      dateInput.value = clampActivationDateString(dateInput.value);
     }
   } else {
     if (nowRadio) nowRadio.checked = true;
