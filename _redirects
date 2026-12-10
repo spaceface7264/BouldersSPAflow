@@ -12,3 +12,7 @@
 # Black Week landing (same trailing-slash + 200 rewrite pattern as reset-password)
 /black-week    /black-week/   308
 /black-week/   /index.html    200
+
+# 15-day pass landing (same trailing-slash + 200 rewrite pattern as reset-password)
+/15dage    /15dage/   308
+/15dage/   /index.html    200

@@ -2684,8 +2684,14 @@ html[data-landing-route] .category-item {
 html[data-landing-route="LandingFirstMonthFree"] .category-item[data-category="campaign"],
 html[data-landing-route="LandingFreeTrial"] .category-item[data-category="freetrial"],
 html[data-landing-route="LandingFirstClimb"] .category-item[data-category="firstclimb"],
+html[data-landing-route="Landing15DayPass"] .category-item[data-category="15daypass"],
 html[data-landing-route="LandingBlackWeek"] .category-item[data-category="blackweek"] {
     display: block;
+}
+
+/* /15dage is single-product: there is nothing to edit the cart back to. */
+html[data-landing-route="Landing15DayPass"] .summary-edit-btn {
+    display: none;
 }
 
 /* —— Black Week shop (mockup UI, scoped) —— */
@@ -5128,6 +5134,18 @@ body.blackweek-flow .bw-cart-note {
     text-decoration-thickness: 1.5px;
     text-decoration-color: rgba(255, 255, 255, 0.55);
     margin-left: 6px;
+}
+
+.price-discount-badge {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: #000;
+    background: var(--color-brand-accent, #f0f);
+    padding: 2px 6px;
+    border-radius: 4px;
+    margin-left: 6px;
+    align-self: center;
 }
 
 .plan-description {
@@ -9011,29 +9029,46 @@ body.firstclimb-flow .summary-edit-btn {
 }
 
 .payment-overview-paynow-row .payment-label-period {
-    flex-shrink: 0;
+    flex-shrink: 1;
+    min-width: 0;
 }
 
-.payment-overview-paynow-row .change-date-link {
-    background: none;
+.change-date-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
     border: none;
+    background: transparent;
     color: var(--color-accent, #a855f7);
+    line-height: 1;
     cursor: pointer;
-    font-size: inherit;
-    padding: 0 0 0 4px;
-    text-decoration: underline;
+    margin-left: 0;
 }
 
-.payment-overview-paynow-row .change-date-link:hover {
-    color: #c084fc;
-    margin-left: 0;
-    vertical-align: baseline;
-    display: inline;
+.change-date-link:hover {
+    opacity: 0.8;
+}
+
+.cart-activation-period {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    /* Third line of the product cluster: .cart-items ends with 20px margin,
+       -14px nets the same ~6px rhythm as the Hjemmehal line above it. The
+       16px section break before "Betal nu" comes from .payment-overview. */
+    margin: -14px 0 0;
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+    color: var(--color-text-secondary);
 }
 
 .payment-overview-paynow-row .payment-amount {
     margin-left: auto;
     align-self: baseline;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .payment-paynow-amount-stack {
@@ -9046,6 +9081,17 @@ body.firstclimb-flow .summary-edit-btn {
 }
 
 .payment-paynow-amount-stack .payment-amount {
+    margin-left: 0;
+}
+
+.payment-paynow-was {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.payment-paynow-was .price-original {
     margin-left: 0;
 }
 
@@ -14295,25 +14341,28 @@ main {
 .firstclimb-modal-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.72);
+    background: rgba(0, 0, 0, 0.7);
     display: none;
     align-items: center;
     justify-content: center;
     z-index: 10000;
-    padding: 20px;
+    padding: 16px;
 }
 
+/* Same family as .activation-date-modal-card / checkout confirm: ink surface,
+   brand border, glow CTA, slide-up entrance. */
 .firstclimb-modal {
     position: relative;
-    background: #181820;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: #020617;
+    border: 1px solid #D401D5;
     border-radius: 16px;
-    padding: 32px 28px 28px;
+    padding: 28px 24px 24px;
     max-width: 480px;
     width: 100%;
     color: #fff;
-    text-align: center;
-    box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
+    text-align: left;
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.8);
+    animation: slideUp 0.25s ease-out;
 }
 
 .firstclimb-modal-close {
@@ -14322,50 +14371,80 @@ main {
     right: 14px;
     background: none;
     border: none;
-    color: #fff;
-    font-size: 26px;
+    color: var(--color-text-secondary);
+    font-size: 24px;
     line-height: 1;
     cursor: pointer;
-    opacity: 0.7;
     padding: 4px 8px;
+    transition: color 0.15s ease;
 }
 
 .firstclimb-modal-close:hover {
-    opacity: 1;
+    color: #fff;
 }
 
 .firstclimb-modal-title {
-    font-size: 22px;
+    font-size: 20px;
     font-weight: 700;
-    margin-bottom: 14px;
-    line-height: 1.25;
+    margin: 0 24px 10px 0;
+    line-height: 1.3;
 }
 
 .firstclimb-modal-body {
-    font-size: 15px;
-    line-height: 1.55;
-    opacity: 0.88;
-    margin-bottom: 22px;
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+    color: var(--color-text-secondary);
+    margin-bottom: 24px;
 }
 
 .firstclimb-modal-actions {
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    gap: 10px;
 }
 
 .firstclimb-modal-cta {
-    display: inline-block;
-    padding: 12px 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    min-height: 44px;
+    padding: 0 24px;
     border-radius: 999px;
-    background: #ff00d4;
-    color: #fff;
-    font-weight: 700;
+    border: none;
+    background: var(--color-brand-accent);
+    color: var(--color-button-primary);
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    letter-spacing: 0.02em;
     text-decoration: none;
-    transition: opacity 0.15s ease;
+    cursor: pointer;
+    box-shadow: 0 14px 30px rgba(240, 0, 240, 0.35);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
 }
 
 .firstclimb-modal-cta:hover {
-    opacity: 0.9;
+    transform: translateY(-1px);
+    filter: brightness(1.05);
+}
+
+.firstclimb-modal-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    border-radius: 999px;
+    border: 1px solid var(--color-item-border);
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+    text-decoration: none;
+    transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.firstclimb-modal-secondary:hover {
+    border-color: var(--color-brand-accent);
+    color: #fff;
 }
 
 /* /99kr offer banner — fixed strip directly below the site header.

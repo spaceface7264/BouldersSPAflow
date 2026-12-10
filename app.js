@@ -128,6 +128,27 @@ function getTodayLocalDateString() {
   return `${year}-${month}-${day}`;
 }
 
+// 15-day-pass activation can be postponed at most this far (local calendar).
+const ACTIVATION_DATE_MAX_DAYS_AHEAD = 30;
+
+function getActivationDateMaxLocalDateString() {
+  const d = new Date();
+  d.setDate(d.getDate() + ACTIVATION_DATE_MAX_DAYS_AHEAD);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// Clamp a YYYY-MM-DD string into [today, today + max-ahead].
+function clampActivationDateString(value) {
+  const todayStr = getTodayLocalDateString();
+  const maxStr = getActivationDateMaxLocalDateString();
+  if (!value || value < todayStr) return todayStr;
+  if (value > maxStr) return maxStr;
+  return value;
+}
+
 /** BRP API3 CurrencyOut.amount is always in minor units (øre). */
 function extractCurrencyOutKr(currencyOut) {
   if (currencyOut == null) return 0;
@@ -342,9 +363,15 @@ function updatePunchCardPaymentOverview() {
     DOM.payNow.textContent = isBlackWeekCart()
       ? formatBlackWeekKr(payNowAmount)
       : formatCurrencyHalfKrone(payNowAmount);
+    // Hide the 15-day pass strikethrough row if the user switched to a punch card.
+    const payNowWas = document.querySelector('.payment-paynow-was');
+    if (payNowWas) payNowWas.style.display = 'none';
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
     const periodElement = payNowRow?.querySelector('.payment-label-period');
     if (periodElement) periodElement.textContent = '';
+    // Punch-card cart has no activation window: hide the 15-day pass date row.
+    const activationRow = document.querySelector('.cart-activation-period');
+    if (activationRow) activationRow.style.display = 'none';
   }
 
   const payNowIncludesEl = document.querySelector('[data-summary-field="pay-now-includes"]');
@@ -604,6 +631,28 @@ const LANDING_ROUTE_CONFIG = Object.freeze({
     componentName: 'LandingFirstClimb',
     labelKey: 'firstclimb',
     mode: 'single',
+    autoSelect: true,
+    guard: Object.freeze({
+      // Canonical blocking label is `Første Gang` (BRP admin); legacy
+      // `firstclimb` kept defensively. Matched NFC-normalized + lowercased.
+      blockingLabels: Object.freeze(['første gang', 'firstclimb']),
+      i18nPrefix: 'firstclimb.existingCustomer',
+    }),
+  }),
+  '/15dage': Object.freeze({
+    componentName: 'Landing15DayPass',
+    labelKey: '15_day_259',
+    mode: 'single',
+    autoSelect: true,
+    guard: Object.freeze({
+      // One per customer: any product carrying this BRP label consumes
+      // the allowance (today: subscription product 859 only).
+      blockingLabels: Object.freeze(['15_day_259']),
+      i18nPrefix: 'landing15day.existingCustomer',
+      // One-click fallback when blocked: offer the standard-price pass
+      // (same catalog, carries this label, does not carry a blocking label).
+      fallbackProduct: Object.freeze({ requireLabel: '15 day pass' }),
+    }),
   }),
   '/black-week': Object.freeze({
     componentName: 'LandingBlackWeek',
@@ -615,6 +664,7 @@ const NON_INDEXABLE_PATHS = Object.freeze(new Set([
   '/freetrial',
   '/membership-offer',
   '/99kr',
+  '/15dage',
   '/black-week',
   '/fitness',
   '/single-gym',
@@ -949,7 +999,7 @@ async function refreshBlackWeekOwnedCaps(customerId = state.customerId) {
     return getBlackWeekRemainingCaps();
   }
   try {
-    const data = await _firstclimbAuthFetch(`/api/ver3/customers/${customerId}/valuecards`);
+    const data = await _landingGuardAuthFetch(`/api/ver3/customers/${customerId}/valuecards`);
     const list = Array.isArray(data) ? data : (data?.data || data?.items || []);
     const counts = countOwnedBlackWeekCards(list);
     state.blackWeekOwnedPunchCount = counts.punch;
@@ -1061,9 +1111,77 @@ function resolveLandingRouteConfig(pathname = window.location.pathname) {
   return LANDING_ROUTE_CONFIG[normalizedPath] || null;
 }
 
+function getActiveLandingRouteConfig() {
+  return (typeof state !== 'undefined' && state?.landingRouteConfig) || resolveLandingRouteConfig();
+}
+
+function getActiveLandingGuard() {
+  return getActiveLandingRouteConfig()?.guard || null;
+}
+
+// Resolve the standard-price product offered when the landing guard blocks:
+// first catalog product that carries guard.fallbackProduct.requireLabel, does
+// NOT carry a blocking label, and has a positive price (excludes the free pass).
+function resolveGuardFallbackProduct() {
+  const cfg = getActiveLandingGuard()?.fallbackProduct;
+  if (!cfg) return null;
+  const pools = [
+    ...(state.dayPassSubscriptions || []),
+    ...(state.subscriptions || []),
+    ...(state.allRawProducts || []),
+  ];
+  const seen = new Set();
+  for (const product of pools) {
+    const id = product?.id != null ? String(product.id) : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (!productHasLabel(product, cfg.requireLabel)) continue;
+    if (productHasActiveBlockingLabel(product)) continue;
+    if (getProductPriceCents(product) <= 0) continue;
+    return product;
+  }
+  return null;
+}
+
+function applyGuardFallbackProduct(product) {
+  state.landingGuardFallback = { requested: true, productId: product.id };
+  const previousProductId = state.selectedProductId;
+  state.membershipPlanId = `15daypass-${product.id}`;
+  state.selectedProductId = product.id;
+  state.selectedProductType = 'membership';
+  if (previousProductId && String(previousProductId) !== String(product.id)) {
+    try { resetOrderStateForProductChange('landing-guard-swap'); } catch (_) {}
+  }
+  trackSelectItemEvent({
+    product,
+    productId: product.id,
+    category: '15daypass',
+    type: 'membership',
+  });
+  try {
+    const card = document.querySelector(`.plan-card[data-plan="15daypass-${product.id}"]`);
+    if (card) {
+      card.closest('.category-item')?.querySelectorAll('.plan-card').forEach((other) => {
+        other.classList.toggle('selected', other === card);
+      });
+    }
+  } catch (_) {}
+  try { updateCartSummary(); } catch (_) {}
+  try { updatePaymentOverview(); } catch (_) {}
+}
+
+// True when the active landing route declares a one-per-customer guard.
+function isGuardedLandingRoute() {
+  return Boolean(getActiveLandingGuard());
+}
+
+// True when the active landing route skips the product step (gym → cart).
+function isAutoSelectLandingRoute() {
+  return Boolean(getActiveLandingRouteConfig()?.autoSelect);
+}
+
 function isFirstClimbRoute() {
-  const active = (typeof state !== 'undefined' && state?.landingRouteConfig) || resolveLandingRouteConfig();
-  return active?.componentName === 'LandingFirstClimb';
+  return getActiveLandingRouteConfig()?.componentName === 'LandingFirstClimb';
 }
 
 const FIRST_SESSION_VIDEO_ID = 'W-4skXhGWM0';
@@ -1148,33 +1266,32 @@ function trackTikTokAttributedPurchase(transactionId, purchaseItems = [], purcha
   }
 }
 
-// firstclimb is a one-per-customer offer. Every user — new or existing — can
-// buy it exactly once. A customer is disqualified if they have ever held a
-// product carrying the dedicated `Første Gang` label (the canonical blocking
-// signal, assigned in BRP admin to this product and any future products that
-// should consume the same allowance). The legacy `firstclimb` label is kept
-// in the list defensively in case it lingers on historical product records.
+// One-per-customer landing guard. A customer is disqualified if they have
+// ever held a product carrying one of the active route's blocking labels
+// (guard.blockingLabels in LANDING_ROUTE_CONFIG, assigned in BRP admin).
 // Stored lowercase + whitespace-collapsed; matched with the same normalization.
-const FIRSTCLIMB_BLOCKING_LABELS = Object.freeze([
-  'første gang',
-  'firstclimb',
-]);
-
-function normalizeFirstclimbLabelName(value) {
+function normalizeGuardLabelName(value) {
   // NFC-normalize so single-codepoint "ø" (U+00F8) and decomposed
   // "o + combining stroke" (U+006F U+0338) compare equal — BRP sometimes
   // returns the decomposed form.
   return String(value || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function productHasFirstclimbBlockingLabel(product) {
+function getActiveBlockingLabels() {
+  const labels = getActiveLandingGuard()?.blockingLabels || [];
+  return labels.map(normalizeGuardLabelName);
+}
+
+function productHasActiveBlockingLabel(product) {
+  const blockingLabels = getActiveBlockingLabels();
+  if (blockingLabels.length === 0) return false;
   const labels = Array.isArray(product?.productLabels) ? product.productLabels : [];
   const matched = labels.find((label) => {
-    const name = normalizeFirstclimbLabelName(label?.name);
-    return FIRSTCLIMB_BLOCKING_LABELS.includes(name);
+    const name = normalizeGuardLabelName(label?.name);
+    return blockingLabels.includes(name);
   });
   if (matched) {
-    console.log('[firstclimb] product label matched blocking list:', {
+    console.log('[landing guard] product label matched blocking list:', {
       productId: product?.id,
       productName: product?.name,
       matchedLabel: matched?.name,
@@ -1183,17 +1300,17 @@ function productHasFirstclimbBlockingLabel(product) {
   } else if (labels.length > 0) {
     // Help diagnose mismatches when a product *does* carry labels but none
     // are recognised — e.g. encoding drift, unexpected spelling, etc.
-    console.log('[firstclimb] product carries labels but none are blocking:', {
+    console.log('[landing guard] product carries labels but none are blocking:', {
       productId: product?.id,
       productName: product?.name,
-      labels: labels.map((l) => ({ name: l?.name, normalized: normalizeFirstclimbLabelName(l?.name) })),
-      blockingList: FIRSTCLIMB_BLOCKING_LABELS,
+      labels: labels.map((l) => ({ name: l?.name, normalized: normalizeGuardLabelName(l?.name) })),
+      blockingList: blockingLabels,
     });
   }
   return Boolean(matched);
 }
 
-async function _firstclimbAuthFetch(path) {
+async function _landingGuardAuthFetch(path) {
   const token = (typeof window.getAccessToken === 'function') ? window.getAccessToken() : null;
   if (!token) throw new Error('No access token for customer history fetch');
   const url = buildApiUrl({
@@ -1245,12 +1362,12 @@ function customerProfileHasValueCardHistory(customer) {
     .some((list) => Array.isArray(list));
 }
 
-function getFirstclimbCatalogProductId() {
+function getLandingCatalogProductId() {
   const product = (state.landingMatchedProducts || [])[0];
   return product?.id != null ? String(product.id) : null;
 }
 
-function collectFirstclimbProductIdsFromCustomerProfile(customer) {
+function collectGuardProductIdsFromCustomerProfile(customer) {
   const ids = new Set();
   if (!customer) return ids;
   const addRef = (ref) => {
@@ -1268,7 +1385,7 @@ function collectFirstclimbProductIdsFromCustomerProfile(customer) {
   return ids;
 }
 
-function customerProfileHasFirstclimbBlockingLabel(customer) {
+function customerProfileHasBlockingLabel(customer) {
   if (!customer) return false;
   const products = [];
   (Array.isArray(customer.subscriptions) ? customer.subscriptions : []).forEach((sub) => {
@@ -1283,18 +1400,18 @@ function customerProfileHasFirstclimbBlockingLabel(customer) {
         if (product) products.push(product);
       });
     });
-  return products.some((product) => productHasFirstclimbBlockingLabel(product));
+  return products.some((product) => productHasActiveBlockingLabel(product));
 }
 
-let firstclimbGuardCustomerRefreshPromise = null;
+let landingGuardCustomerRefreshPromise = null;
 
-async function refreshAuthenticatedCustomerForFirstclimbGuard() {
+async function refreshAuthenticatedCustomerForLandingGuard() {
   if (!isUserAuthenticated()) return;
-  if (firstclimbGuardCustomerRefreshPromise) {
-    await firstclimbGuardCustomerRefreshPromise;
+  if (landingGuardCustomerRefreshPromise) {
+    await landingGuardCustomerRefreshPromise;
     return;
   }
-  firstclimbGuardCustomerRefreshPromise = (async () => {
+  landingGuardCustomerRefreshPromise = (async () => {
     const metadata = getTokenMetadata();
     const resolvedCustomerId = state.customerId || metadata?.username || metadata?.userName;
     if (!resolvedCustomerId) return;
@@ -1303,19 +1420,19 @@ async function refreshAuthenticatedCustomerForFirstclimbGuard() {
       state.customerId = String(resolvedCustomerId);
       state.authenticatedCustomer = customerData;
     } catch (error) {
-      console.warn('[firstclimb] Could not refresh customer profile before eligibility check:', error);
+      console.warn('[landing guard] Could not refresh customer profile before eligibility check:', error);
     }
   })();
   try {
-    await firstclimbGuardCustomerRefreshPromise;
+    await landingGuardCustomerRefreshPromise;
   } finally {
-    firstclimbGuardCustomerRefreshPromise = null;
+    landingGuardCustomerRefreshPromise = null;
   }
 }
 
 // Pull product IDs the customer currently holds or has ever held. Errors on
 // individual endpoints are swallowed; callers block only on positive evidence.
-async function collectFirstclimbCustomerProductIds(customerId) {
+async function collectLandingGuardCustomerProductIds(customerId) {
   if (!customerId) return { ids: new Set(), errors: ['no customer id'], sourcesOk: 0, purchaseHistoryVerified: false, inlineBlocking: false };
   const ids = new Set();
   const errors = [];
@@ -1325,12 +1442,12 @@ async function collectFirstclimbCustomerProductIds(customerId) {
 
   const customer = state.authenticatedCustomer;
   if (customer && customerProfileExposesPurchaseHistory(customer)) {
-    collectFirstclimbProductIdsFromCustomerProfile(customer).forEach((id) => ids.add(id));
+    collectGuardProductIdsFromCustomerProfile(customer).forEach((id) => ids.add(id));
     sourcesOk += 1;
   }
 
   const safeFetch = async (path) => {
-    try { return await _firstclimbAuthFetch(path); }
+    try { return await _landingGuardAuthFetch(path); }
     catch (e) { errors.push(`${path}: ${e?.message || e}`); return null; }
   };
   const [subs, valueCards, receipts] = await Promise.all([
@@ -1351,7 +1468,7 @@ async function collectFirstclimbCustomerProductIds(customerId) {
     sourcesOk += 1;
     for (const vc of valueCards) {
       const product = vc?.valueCardProduct || vc?.validCardProduct || vc?.product;
-      if (product && productHasFirstclimbBlockingLabel(product)) {
+      if (product && productHasActiveBlockingLabel(product)) {
         return {
           ids,
           errors,
@@ -1374,7 +1491,7 @@ async function collectFirstclimbCustomerProductIds(customerId) {
   const purchaseHistoryVerified = valueCardsOk
     || receiptsOk
     || customerProfileHasValueCardHistory(customer);
-  console.log('[firstclimb] customer history product IDs collected:', {
+  console.log('[landing guard] customer history product IDs collected:', {
     customerId,
     ids: Array.from(ids),
     counts: {
@@ -1394,7 +1511,7 @@ async function collectFirstclimbCustomerProductIds(customerId) {
 }
 
 // Resolve a product by id from the already-loaded catalog if possible, else fetch.
-async function resolveProductForFirstclimbCheck(productId) {
+async function resolveProductForLandingGuardCheck(productId) {
   const id = String(productId);
   const fromCatalog = (state.allRawProducts || []).find((p) => String(p?.id) === id);
   if (fromCatalog) return fromCatalog;
@@ -1407,15 +1524,15 @@ async function resolveProductForFirstclimbCheck(productId) {
   return null;
 }
 
-async function customerHasFirstclimbBlockingHistory(customerId) {
-  if (customerProfileHasFirstclimbBlockingLabel(state.authenticatedCustomer)) {
+async function customerHasLandingBlockingHistory(customerId) {
+  if (customerProfileHasBlockingLabel(state.authenticatedCustomer)) {
     return true;
   }
-  const { ids, errors, inlineBlocking } = await collectFirstclimbCustomerProductIds(customerId);
+  const { ids, errors, inlineBlocking } = await collectLandingGuardCustomerProductIds(customerId);
   if (inlineBlocking) return true;
-  if (errors.length) console.warn('[firstclimb] history fetch had partial errors:', errors);
+  if (errors.length) console.warn('[landing guard] history fetch had partial errors:', errors);
 
-  const catalogProductId = getFirstclimbCatalogProductId();
+  const catalogProductId = getLandingCatalogProductId();
   if (catalogProductId && ids.has(catalogProductId)) {
     return true;
   }
@@ -1427,9 +1544,9 @@ async function customerHasFirstclimbBlockingHistory(customerId) {
   for (const id of ids) {
     if (catalogProductId && id === catalogProductId) return true;
     let product = null;
-    try { product = await resolveProductForFirstclimbCheck(id); } catch (_) {}
-    if (product && productHasFirstclimbBlockingLabel(product)) {
-      console.log('[firstclimb] blocking product detected in customer history:', { id, name: product?.name });
+    try { product = await resolveProductForLandingGuardCheck(id); } catch (_) {}
+    if (product && productHasActiveBlockingLabel(product)) {
+      console.log('[landing guard] blocking product detected in customer history:', { id, name: product?.name });
       return true;
     }
   }
@@ -1438,8 +1555,15 @@ async function customerHasFirstclimbBlockingHistory(customerId) {
 
 // Central firstclimb guard — returns { blocked, skipped? }. Blocks only on
 // positive evidence of a prior firstclimb purchase; API/profile gaps allow through.
-async function runFirstclimbGuard(source) {
-  if (!isFirstClimbRoute()) return { blocked: false };
+async function runLandingGuard(source) {
+  if (!isGuardedLandingRoute()) return { blocked: false };
+
+  // The user swapped to the standard-price fallback: the guarded offer is no
+  // longer what's being bought, so the guard does not apply to this cart.
+  if (state.landingGuardFallback?.productId != null
+      && String(state.selectedProductId) === String(state.landingGuardFallback.productId)) {
+    return { blocked: false };
+  }
 
   let customerIdForCheck = state.customerId
     || getTokenMetadata()?.username
@@ -1456,13 +1580,13 @@ async function runFirstclimbGuard(source) {
     return { blocked: false, skipped: true };
   }
 
-  await refreshAuthenticatedCustomerForFirstclimbGuard();
+  await refreshAuthenticatedCustomerForLandingGuard();
 
   let hasBlockingHistory = false;
   try {
-    hasBlockingHistory = await customerHasFirstclimbBlockingHistory(customerIdForCheck);
+    hasBlockingHistory = await customerHasLandingBlockingHistory(customerIdForCheck);
   } catch (historyErr) {
-    console.warn(`[firstclimb] history check failed (${source}); allowing flow:`, historyErr);
+    console.warn(`[landing guard] history check failed (${source}); allowing flow:`, historyErr);
     hasBlockingHistory = false;
   }
 
@@ -1472,25 +1596,29 @@ async function runFirstclimbGuard(source) {
     || state.authenticatedCustomer?.email
     || getTokenMetadata()?.email
     || '';
-  try { window.clearTokens && window.clearTokens(); } catch (_) {}
-  state.customerId = null;
-  state.authenticatedCustomer = null;
-  state.authenticatedEmail = null;
-  try { refreshLoginUI(); } catch (_) {}
-  blockFirstClimbExistingCustomer({ email: blockedEmail, source });
+  // Routes with a fallback offer keep the session alive: the blocked customer
+  // is one click away from buying the standard-price product while logged in.
+  if (!getActiveLandingGuard()?.fallbackProduct) {
+    try { window.clearTokens && window.clearTokens(); } catch (_) {}
+    state.customerId = null;
+    state.authenticatedCustomer = null;
+    state.authenticatedEmail = null;
+    try { refreshLoginUI(); } catch (_) {}
+  }
+  blockLandingExistingCustomer({ email: blockedEmail, source });
   return { blocked: true };
 }
 
-async function awaitFirstclimbGuard() {
-  if (!isFirstClimbRoute() || !state.firstclimbGuardPromise) return { blocked: false };
-  return state.firstclimbGuardPromise;
+async function awaitLandingGuard() {
+  if (!isGuardedLandingRoute() || !state.landingGuardPromise) return { blocked: false };
+  return state.landingGuardPromise;
 }
 
-// firstclimb is a single-product flow. Once the gym is chosen we have everything
-// we need to skip the product-selection step and drop the user straight into the
-// form/checkout step with the value card already selected (quantity locked to 1).
-async function advanceFirstClimbFromGym() {
-  const guard = await awaitFirstclimbGuard();
+// Single-product landing flows (/99kr, /15dage). Once the gym is chosen we
+// have everything we need to skip the product-selection step and drop the
+// user straight into the form/checkout step with the product already selected.
+async function advanceSingleProductLandingFromGym() {
+  const guard = await awaitLandingGuard();
   if (guard.blocked) return;
 
   if (state.selectedBusinessUnit && !productsLoadPromise) {
@@ -1498,9 +1626,18 @@ async function advanceFirstClimbFromGym() {
   }
   try { await productsLoadPromise; } catch (_) {}
 
-  const product = (state.landingMatchedProducts || [])[0];
+  let product = (state.landingMatchedProducts || [])[0];
+  // Blocked-then-swapped before the catalog existed: pick the standard-price
+  // pass instead of the guarded campaign product.
+  if (state.landingGuardFallback?.requested) {
+    const fallback = resolveGuardFallbackProduct();
+    if (fallback) {
+      product = fallback;
+      state.landingGuardFallback = { requested: true, productId: fallback.id };
+    }
+  }
   if (!product) {
-    devWarn('[Landing Route] firstclimb auto-select aborted — no matched product');
+    devWarn('[Landing Route] single-product auto-select aborted — no matched product');
     state.currentStep = 2;
     showStep(2);
     updateStepIndicator();
@@ -1509,11 +1646,42 @@ async function advanceFirstClimbFromGym() {
     return;
   }
 
-  const planId = `punch-${product.id}`;
-  state.membershipPlanId = planId;
-  state.selectedProductId = product.id;
-  state.selectedProductType = 'punch-card';
-  state.valueCardQuantities.set(planId, 1);
+  // Same discriminator the catalog uses: subscriptions have priceWithInterval.
+  const isSubscription = product?.priceWithInterval?.price?.amount !== undefined;
+  if (isSubscription) {
+    // /15dage: mirror exactly what clicking the 15daypass plan card sets
+    // (handlePlanSelection: category '15daypass' → isMembership → 'membership').
+    const planId = `15daypass-${product.id}`;
+    state.membershipPlanId = planId;
+    state.selectedProductId = product.id;
+    state.selectedProductType = 'membership';
+    // select_item fires for the subscription flow only — /99kr tracking is
+    // intentionally unchanged (it never emitted select_item on auto-select).
+    trackSelectItemEvent({
+      product,
+      productId: product.id,
+      category: '15daypass',
+      type: 'membership',
+    });
+    // Mark the card selected like a real click would — the cart's change-date
+    // link and the checkout confirm gate both key off `.plan-card.selected`.
+    // Deliberately NO activation-date modal here: the date defaults to "today",
+    // is editable from the cart, and is confirmed at checkout if untouched.
+    try {
+      const card = document.querySelector(`.plan-card[data-plan="15daypass-${product.id}"]`);
+      if (card) {
+        card.closest('.category-item')?.querySelectorAll('.plan-card').forEach((other) => {
+          other.classList.toggle('selected', other === card);
+        });
+      }
+    } catch (_) {}
+  } else {
+    const planId = `punch-${product.id}`;
+    state.membershipPlanId = planId;
+    state.selectedProductId = product.id;
+    state.selectedProductType = 'punch-card';
+    state.valueCardQuantities.set(planId, 1);
+  }
 
   // Form/checkout step (addons step 3 is always skipped in this codebase).
   state.currentStep = 4;
@@ -1526,7 +1694,7 @@ async function advanceFirstClimbFromGym() {
   setTimeout(() => scrollToTop(), 200);
 
   // Black Week: offer the coffee upsell on top of the form step.
-  // Continue/skip both re-assert step 4, leaving the firstclimb card intact.
+  // Continue/skip both re-assert step 4, leaving the selected card intact.
   maybeShowBlackWeekBoostUpsell();
 }
 
@@ -1655,22 +1823,30 @@ async function applyAalborgMembershipDeeplink() {
   }
 }
 
-// firstclimb is a one-per-customer offer. Block only when we have positive
+// Guarded landing routes are one-per-customer offers. Block only when we have positive
 // evidence of a prior purchase; never block on API/profile gaps.
-function blockFirstClimbExistingCustomer({ email, source } = {}) {
+function blockLandingExistingCustomer({ email, source } = {}) {
   const emailVal = (email || '').toLowerCase();
-  const title = (typeof t === 'function' && t('firstclimb.existingCustomer.title'))
+  const prefix = getActiveLandingGuard()?.i18nPrefix || 'firstclimb.existingCustomer';
+  const title = (typeof t === 'function' && t(`${prefix}.title`))
     || 'This offer is for new climbers only';
-  const baseBody = (typeof t === 'function' && t('firstclimb.existingCustomer.body'))
+  const baseBody = (typeof t === 'function' && t(`${prefix}.body`))
     || 'We already have a profile linked to your email {email}. You can still climb — pick one of our other products.';
   // Inline the email next to "your email" so it reads naturally. If we don't
   // have an email, strip the placeholder and the leading space before it.
   const body = emailVal
     ? baseBody.replace('{email}', emailVal)
     : baseBody.replace(/\s*\{email\}/g, '');
-  const ctaLabel = (typeof t === 'function' && t('firstclimb.existingCustomer.cta'))
+  const ctaLabel = (typeof t === 'function' && t(`${prefix}.cta`))
     || 'See other entry options';
   const closeLabel = (typeof t === 'function' && t('button.close')) || 'Close';
+  const fallbackCfg = getActiveLandingGuard()?.fallbackProduct || null;
+  const fallbackProduct = fallbackCfg ? resolveGuardFallbackProduct() : null;
+  const fallbackPriceKr = fallbackProduct ? roundToHalfKrone(getProductPriceCents(fallbackProduct) / 100) : 0;
+  const swapBase = (typeof t === 'function' && t(`${prefix}.swapCta`)) || 'Buy at regular price';
+  const swapLabel = fallbackPriceKr > 0
+    ? `${swapBase} (${formatPriceHalfKrone(fallbackPriceKr)} kr.)`
+    : swapBase;
 
   // Stop the checkout flow dead — disable the button so the modal isn't fighting
   // a stale click handler.
@@ -1703,7 +1879,8 @@ function blockFirstClimbExistingCustomer({ email, source } = {}) {
       <div class="firstclimb-modal-title" id="firstclimbBlockerTitle">${title}</div>
       <p class="firstclimb-modal-body">${body}</p>
       <div class="firstclimb-modal-actions">
-        <a class="firstclimb-modal-cta" href="/">${ctaLabel}</a>
+        ${fallbackCfg ? `<button type="button" class="firstclimb-modal-cta" data-action="landing-guard-swap">${swapLabel}</button>` : `<a class="firstclimb-modal-cta" href="/">${ctaLabel}</a>`}
+        ${fallbackCfg ? `<a class="firstclimb-modal-secondary" href="/">${ctaLabel}</a>` : ''}
       </div>
     </div>
   `);
@@ -4804,6 +4981,7 @@ async function loadProductsFromAPI() {
   const isFreeTrialLandingRoute = activeLandingRoute?.componentName === 'LandingFreeTrial';
   const isFirstMonthFreeLandingRoute = activeLandingRoute?.componentName === 'LandingFirstMonthFree';
   const isFirstClimbLandingRoute = activeLandingRoute?.componentName === 'LandingFirstClimb';
+  const is15DayPassLandingRoute = activeLandingRoute?.componentName === 'Landing15DayPass';
   const isBlackWeekLandingRoute = activeLandingRoute?.componentName === 'LandingBlackWeek';
   const blackWeekWindowOpen = isBlackWeekWindowOpen();
   const displayLabelOptions = isFreeTrialLandingRoute
@@ -4814,6 +4992,10 @@ async function loadProductsFromAPI() {
         // Accept the firstclimb label itself as a visibility token so a BRP product
         // carrying only `firstclimb` (no Public/Secret/PublicCampaign) still passes.
         ? { allowedVisibilityLabels: ['firstclimb', 'secret', 'public', 'publiccampaign'] }
+        : is15DayPassLandingRoute
+          // Accept the 15_day_259 label itself as a visibility token so the BRP
+          // product carrying only `15_day_259` (no Public/Secret) still passes.
+          ? { allowedVisibilityLabels: ['15_day_259', 'secret', 'public', 'publiccampaign'] }
         // No 'secret' here: the window is open on every route, and 'secret' is how
         // landing-only products (e.g. the free trial) are kept off the main catalog.
         : isBlackWeekLandingRoute || blackWeekWindowOpen
@@ -6398,6 +6580,9 @@ function renderProductsFromAPI({ force = false } = {}) {
       : (hasDiscountedPlanPrice ? formatPriceHalfKrone(roundToHalfKrone(productOriginalPriceDKK)) : '');
     const effectiveDisplayPrice = isFirstMonthCampaignPricing ? campaignIntroPriceDisplay : (price > 0 ? formatPriceHalfKrone(roundToHalfKrone(price)) : 'FREE');
     const showPriceUnit = isFirstMonthCampaignPricing || price > 0;
+    const planDiscountPercent = hasDiscountedPlanPrice
+      ? Math.round((1 - (price / productOriginalPriceDKK)) * 100)
+      : 0;
     
     // Get description - use externalDescription if available, otherwise fall back to description
     // Do not show product number as fallback
@@ -6437,6 +6622,9 @@ function renderProductsFromAPI({ force = false } = {}) {
             ${showPriceUnit ? `<span class="price-unit">${priceUnit}</span>` : ''}
             ${originalPriceDisplay
               ? `<span class="price-original">${originalPriceDisplay} ${priceUnit}</span>`
+              : ''}
+            ${planDiscountPercent > 0
+              ? `<span class="price-discount-badge">-${planDiscountPercent}%</span>`
               : ''}
           </div>
           ${descriptionHtml ? `<div class="plan-description">${descriptionHtml}</div>` : ''}
@@ -6591,6 +6779,9 @@ function renderProductsFromAPI({ force = false } = {}) {
     if (activeLandingRoute?.componentName === 'LandingFirstMonthFree') {
       return document.querySelector('[data-category="campaign"] .plans-list');
     }
+    if (activeLandingRoute?.componentName === 'Landing15DayPass') {
+      return document.querySelector('[data-category="15daypass"] .plans-list');
+    }
     return document.querySelector('[data-category="membership"] .plans-list');
   };
   const hideNonLandingCategories = () => {
@@ -6606,7 +6797,9 @@ function renderProductsFromAPI({ force = false } = {}) {
           ? document.querySelector('[data-category="blackweek"]')
           : activeLandingRoute?.componentName === 'LandingFirstMonthFree'
             ? document.querySelector('[data-category="campaign"]')
-            : document.querySelector('[data-category="membership"]');
+            : activeLandingRoute?.componentName === 'Landing15DayPass'
+              ? document.querySelector('[data-category="15daypass"]')
+              : document.querySelector('[data-category="membership"]');
     if (targetCategory) {
       targetCategory.style.display = '';
       targetCategory.classList.add('expanded', 'selected');
@@ -6660,6 +6853,11 @@ function renderProductsFromAPI({ force = false } = {}) {
     renderLandingCards((products || []).slice(0, 1));
     devLog('[Landing Route] Rendering LandingFirstClimb');
   };
+  const Landing15DayPass = (products) => {
+    hideNonLandingCategories();
+    renderLandingCards((products || []).slice(0, 1));
+    devLog('[Landing Route] Rendering Landing15DayPass');
+  };
   const LandingBlackWeek = () => {
     hideNonLandingCategories();
     renderBlackWeekPromoEntry(); // ensures main-catalog promo stays hidden on this route
@@ -6677,6 +6875,8 @@ function renderProductsFromAPI({ force = false } = {}) {
       LandingFirstMonthFree(landingMatchedProducts);
     } else if (activeLandingRoute.componentName === 'LandingFirstClimb') {
       LandingFirstClimb(landingMatchedProducts);
+    } else if (activeLandingRoute.componentName === 'Landing15DayPass') {
+      Landing15DayPass(landingMatchedProducts);
     } else if (activeLandingRoute.componentName === 'LandingBlackWeek') {
       LandingBlackWeek();
     } else {
@@ -7660,7 +7860,7 @@ const state = {
   blackWeekReview: false,
   blackWeekOwnedPunchCount: 0,
   blackWeekOwnedCoffeeCount: 0,
-  firstclimbGuardPromise: null, // Resolves when /99kr eligibility check completes (blocks navigation until done)
+  landingGuardPromise: null, // Resolves when a guarded landing route's eligibility check completes (blocks navigation until done)
   isPaymentReturnFlow: false, // True when this page load is a return from the payment provider / success render — skips only the automatic /99kr eligibility check on load (the just-bought product would otherwise misfire the blocker on the confirmation page). Checkout-time guards are unaffected.
   currentAuthMode: null, // Track current auth mode (login/create)
   membershipPlanId: null,
@@ -7718,6 +7918,8 @@ const state = {
   subscriptionStartDate: null,
   lastReferralLinkGeneratedEventKey: null,
   checkoutConfirmAccepted: false,
+  activationDateTouched: false, // True once the user explicitly confirmed a start date from the cart's change-date modal
+  landingGuardFallback: null, // { requested: true, productId? } — set when the blocked user chose the standard-price pass
   checkoutConfirmPreviousFocus: null,
   checkoutConfirmPendingAfterEdit: false,
   // Test mode for success page
@@ -9184,7 +9386,7 @@ function applyConditionalSteps() {
     }
   }
 
-  // 1b) /99kr (firstclimb): the Access step is skipped, so hide it in the indicator too.
+  // 1b) Single-product landing flows: the Access step is skipped, so hide it in the indicator too.
   //     This collapses the indicator to Home Gym → Send.
   const accessStep = Array.from(document.querySelectorAll('.step .step-label'))
     .find((label) => {
@@ -9192,7 +9394,7 @@ function applyConditionalSteps() {
       return k === 'step.access';
     })?.closest('.step');
   if (accessStep) {
-    if (isFirstClimbRoute()) {
+    if (isAutoSelectLandingRoute()) {
       accessStep.classList.add('hidden');
       const prevConnector = accessStep.previousElementSibling;
       if (prevConnector && prevConnector.classList.contains('step-connector')) {
@@ -9256,17 +9458,17 @@ function init() {
   applyLandingRouteMarker();
   renderBlackWeekHeaderBar();
 
-  // firstclimb: block navigation/checkout until eligibility is verified for
-  // authenticated arrivals. Non-authenticated users get a no-op promise; checkout
-  // re-runs the guard once a customer id exists.
-  if (state.landingRouteConfig?.componentName === 'LandingFirstClimb') {
+  // Guarded landing routes (/99kr, /15dage): block navigation/checkout until
+  // eligibility is verified for authenticated arrivals. Non-authenticated users
+  // get a no-op promise; checkout re-runs the guard once a customer id exists.
+  if (state.landingRouteConfig?.guard) {
     // Skip only the *automatic* eligibility check when this load is a
     // payment-return / success render: the customer now owns the product they
     // just bought, so an auto-run guard would false-block them on the
     // confirmation page. The real checkout-time guards still run on normal
     // loads, so this does not open a URL-param bypass of checkout eligibility.
-    state.firstclimbGuardPromise = (isUserAuthenticated() && !state.isPaymentReturnFlow)
-      ? runFirstclimbGuard('init')
+    state.landingGuardPromise = (isUserAuthenticated() && !state.isPaymentReturnFlow)
+      ? runLandingGuard('init')
       : Promise.resolve({ blocked: false });
   }
 
@@ -9286,6 +9488,11 @@ function init() {
       return;
     }
     state.landingRouteConfig = resolveLandingRouteConfig(window.location.pathname);
+    // Route changed: a guard verdict (or fallback swap) from the previous
+    // surface must not carry over. Identity-point guards re-run fresh anyway;
+    // this keeps the cached promise from answering for the wrong route.
+    state.landingGuardFallback = null;
+    state.landingGuardPromise = null;
     applyLandingRouteMarker(state.landingRouteConfig);
     if (typeof applyRouteIndexingPolicy === 'function') {
       applyRouteIndexingPolicy(window.location.pathname);
@@ -9632,9 +9839,11 @@ const translations = {
     'activationDate.later': 'Aktiver på en bestemt dato',
     'activationDate.later.desc': 'Vælg en fremtidig startdato',
     'activationDate.pickLabel': 'Vælg aktiveringsdato',
-    'activationDate.hint': 'Vælg en dato i dag eller i fremtiden.',
+    'activationDate.hint': 'Vælg en dato i dag eller op til 30 dage frem.',
     'activationDate.lastDay': 'Sidste gyldige dag: {date}',
     'activationDate.change': 'Ændre',
+    'activationDate.changeCta': 'Vælg startdato',
+    'activationDate.periodLabel': 'Periode:',
     'activationDate.changeFailed': 'Kunne ikke ændre datoen. Gennemfør din køb eller start forfra.',
     'activationConfirm.title': 'Bekræft dit valg',
     'activationConfirm.subtitle': 'Bekræft hvornår din prøveperiode skal starte, før du går til betaling.',
@@ -9911,6 +10120,8 @@ const translations = {
     'faq.productChoice.fitnessBest.a': 'Vælg Fitness Medlemskab hvis du kun vil træne i fitnessområdet i Boulders Aalborg. Du får Bloc Life. Klatring og andre haller er ikke inkluderet. Vil du klatre, skal du vælge et almindeligt medlemskab, 15-dages kort eller klippekort.',
     'faq.15daypass.howItWorks.q': 'Hvordan virker 15-dages kortet?',
     'faq.15daypass.howItWorks.a': '15-dages kortet giver dig 15 dages ubegrænset adgang til alle Boulders haller fra den dag, du aktiverer det. Det er perfekt til at prøve klatring eller et kortvarigt besøg.',
+    'faq.15daypass.activation.q': 'Kan jeg vælge, hvornår kortet starter?',
+    'faq.15daypass.activation.a': 'Ja. Du kan aktivere kortet med det samme eller vælge en startdato op til 30 dage frem. Du vælger datoen i kurven, inden du betaler.',
     'faq.15daypass.validity.q': 'Hvor længe er kortet gyldigt?',
     'faq.15daypass.validity.a': '15-dages kortet er gyldigt i 15 dage fra aktiveringsdatoen. Du har ubegrænset adgang til alle haller, samt fri leje af klatresko, i denne periode.',
     'faq.15daypass.access.q': 'Hvilken adgang får jeg med kortet?',
@@ -9929,6 +10140,11 @@ const translations = {
     'firstclimb.existingCustomer.title': 'Du har allerede brugt dette tilbud',
     'firstclimb.existingCustomer.body': 'Vores 99 kr dagsbillet kan kun købes én gang pr. konto, og {email} har allerede brugt tilbuddet. Du er stadig velkommen til at klatre — vælg et af vores andre produkter.',
     'firstclimb.existingCustomer.cta': 'Se andre adgangsmuligheder',
+    'landing15day.existingCustomer.block': 'Du har allerede brugt din prøveperiode.',
+    'landing15day.existingCustomer.title': 'Du har allerede brugt din prøveperiode',
+    'landing15day.existingCustomer.body': 'Prøveperioden (Første 15 Dage) kan kun købes én gang pr. konto, og {email} har allerede brugt den. Du er stadig velkommen til at klatre. Vælg et af vores andre produkter.',
+    'landing15day.existingCustomer.cta': 'Se andre adgangsmuligheder',
+    'landing15day.existingCustomer.swapCta': 'Køb til normalpris',
     'faq.firstclimb.included.q': 'Hvad er inkluderet i dagsbilletten?',
     'faq.firstclimb.included.a': 'Bliv så længe du vil i alle Boulders haller, plus lejesko og kalk. Ingen skjulte gebyrer.',
     'faq.firstclimb.eligibility.q': 'Hvem kan købe dagsbilletten?',
@@ -10002,9 +10218,11 @@ const translations = {
     'activationDate.later': 'Activate on specific date',
     'activationDate.later.desc': 'Choose a future start date',
     'activationDate.pickLabel': 'Select activation date',
-    'activationDate.hint': 'Select a date today or in the future.',
+    'activationDate.hint': 'Select a date today or up to 30 days ahead.',
     'activationDate.lastDay': 'Last valid day: {date}',
     'activationDate.change': 'Change',
+    'activationDate.changeCta': 'Choose start date',
+    'activationDate.periodLabel': 'Period:',
     'activationDate.changeFailed': 'Unable to change date. Please complete your purchase or start over.',
     'activationConfirm.title': 'Confirm your selection',
     'activationConfirm.subtitle': 'Please confirm when your pass should start before continuing to checkout.',
@@ -10323,6 +10541,8 @@ const translations = {
     'faq.productChoice.fitnessBest.a': 'Choose Fitness Membership if you only want to train in the fitness area at Boulders Aalborg. You get Bloc Life. Climbing and other gyms are not included. If you want to climb, choose a regular membership, 15-Day Trial Pass, or punch card.',
     'faq.15daypass.howItWorks.q': 'How does the 15-Day  Trial Pass work?',
     'faq.15daypass.howItWorks.a': 'The 15-Day Trial Pass gives you 15 days of unlimited access to all Boulders gyms from the day you activate it. It\'s perfect for trying out climbing or a short-term visit.',
+    'faq.15daypass.activation.q': 'Can I choose when the pass starts?',
+    'faq.15daypass.activation.a': 'Yes. You can activate the pass right away or pick a start date up to 30 days ahead. You choose the date in the cart before you pay.',
     'faq.15daypass.validity.q': 'How long is the pass valid?',
     'faq.15daypass.validity.a': 'The 15-Day Trial Pass is valid for 15 days from the activation date. You have unlimited access to all gyms during this period.',
     'faq.15daypass.access.q': 'What access do I get with the pass?',
@@ -10341,6 +10561,11 @@ const translations = {
     'firstclimb.existingCustomer.title': "You've already used this offer",
     'firstclimb.existingCustomer.body': "Our 99 kr day ticket is a one-per-customer offer, and {email} has already redeemed it. You're still welcome to climb — pick one of our other products.",
     'firstclimb.existingCustomer.cta': 'See other entry options',
+    'landing15day.existingCustomer.block': "You've already used your 15-day pass.",
+    'landing15day.existingCustomer.title': "You've already used your 15-day pass",
+    'landing15day.existingCustomer.body': "The 15-day trial pass (Første 15 Dage) is a one-per-customer offer, and {email} has already used it. You're still welcome to climb. Pick one of our other products.",
+    'landing15day.existingCustomer.cta': 'See other entry options',
+    'landing15day.existingCustomer.swapCta': 'Buy at regular price',
     'faq.firstclimb.included.q': "What's included in the day ticket?",
     'faq.firstclimb.included.a': 'Stay as long as you like at any Boulders gym, plus rental shoes and chalk. No hidden fees.',
     'faq.firstclimb.eligibility.q': 'Who can buy the day ticket?',
@@ -10402,9 +10627,11 @@ const translations = {
     'activationDate.later': 'An einem bestimmten Datum aktivieren',
     'activationDate.later.desc': 'Wählen Sie ein zukünftiges Startdatum',
     'activationDate.pickLabel': 'Aktivierungsdatum auswählen',
-    'activationDate.hint': 'Wählen Sie ein Datum heute oder in der Zukunft.',
+    'activationDate.hint': 'Wählen Sie ein Datum heute oder bis zu 30 Tage im Voraus.',
     'activationDate.lastDay': 'Letzter gültiger Tag: {date}',
     'activationDate.change': 'Ändern',
+    'activationDate.changeCta': 'Startdatum wählen',
+    'activationDate.periodLabel': 'Zeitraum:',
     'activationDate.changeFailed': 'Datum konnte nicht geändert werden. Bitte schließen Sie Ihren Kauf ab oder starten Sie neu.',
     'activationConfirm.title': 'Auswahl bestätigen',
     'activationConfirm.subtitle': 'Bitte bestätigen Sie, wann Ihr Pass starten soll, bevor Sie zur Zahlung fortfahren.',
@@ -10462,6 +10689,11 @@ const translations = {
     'firstclimb.existingCustomer.title': 'Du hast dieses Angebot bereits genutzt',
     'firstclimb.existingCustomer.body': 'Unsere 99 kr Tageskarte gibt es einmal pro Konto, und {email} hat sie schon eingelöst. Du kannst trotzdem klettern — wähle eines unserer anderen Produkte.',
     'firstclimb.existingCustomer.cta': 'Andere Zugangsoptionen ansehen',
+    'landing15day.existingCustomer.block': 'Du hast deinen 15-Tage-Pass bereits genutzt.',
+    'landing15day.existingCustomer.title': 'Du hast deinen 15-Tage-Pass bereits genutzt',
+    'landing15day.existingCustomer.body': 'Der 15-Tage-Pass (Første 15 Dage) kann nur einmal pro Konto gekauft werden, und {email} hat ihn bereits genutzt. Du kannst trotzdem klettern. Wähle eines unserer anderen Produkte.',
+    'landing15day.existingCustomer.cta': 'Andere Zugangsoptionen ansehen',
+    'landing15day.existingCustomer.swapCta': 'Zum Normalpreis kaufen',
     'faq.firstclimb.included.q': 'Was ist in der Tageskarte enthalten?',
     'faq.firstclimb.included.a': 'Bleib so lange du willst in allen Boulders-Hallen, dazu Leihschuhe und Chalk. Keine versteckten Gebühren.',
     'faq.firstclimb.eligibility.q': 'Wer kann die Tageskarte kaufen?',
@@ -12554,15 +12786,14 @@ async function handleLoginSubmit(event) {
     const loginEmail = looksLikeEmail(identifier) ? identifier : null;
     state.authenticatedEmail = loginEmail;
 
-    // /99kr: inspect product history — block only if they've held a product
-    // carrying a blocking label (see FIRSTCLIMB_BLOCKING_LABELS).
-    if (isFirstClimbRoute()) {
+    // Guarded landing routes: inspect product history — block only if they've held a product carrying a blocking label (guard.blockingLabels).
+    if (isGuardedLandingRoute()) {
       try {
         await syncAuthenticatedCustomerState(username, loginEmail);
       } catch (syncErr) {
         console.warn('[login] customer state sync failed before firstclimb history check:', syncErr);
       }
-      const guard = await runFirstclimbGuard('login');
+      const guard = await runLandingGuard('login');
       if (guard.blocked) return;
     }
 
@@ -14599,10 +14830,10 @@ async function handleSaveAccount() {
     // /99kr defensive existing-customer pre-check. BRP doesn't always reject duplicate
     // emails on the create endpoint, so we attempt login with the typed credentials.
     // If login succeeds, we inspect the customer's product history — only block if
-    // they've held a product carrying the `Første Gang` label (see FIRSTCLIMB_BLOCKING_LABELS).
+    // they've held a product carrying the `Første Gang` label (see guard.blockingLabels in LANDING_ROUTE_CONFIG).
     // Otherwise (abandoned-but-empty profile, never-bought-anything customer) we
     // treat them as eligible: keep the tokens, sync state, skip create-customer.
-    if (isFirstClimbRoute()) {
+    if (isGuardedLandingRoute()) {
       const candidateEmail = customerData.email;
       const candidatePassword = customerData.password;
       if (candidateEmail && candidatePassword) {
@@ -14621,7 +14852,7 @@ async function handleSaveAccount() {
             console.warn('[Save Account] customer state sync failed before history check:', syncErr);
           }
 
-          const guard = await runFirstclimbGuard('saveAccount-preCheck');
+          const guard = await runLandingGuard('saveAccount-preCheck');
           if (guard.blocked) return;
 
           // Clean history → treat the existing-customer login as the sign-in for
@@ -14838,8 +15069,8 @@ async function handleSaveAccount() {
         try {
           await authAPI.login(emailVal, password, { saveTokens: true });
           await syncAuthenticatedCustomerState();
-          if (isFirstClimbRoute()) {
-            const guard = await runFirstclimbGuard('saveAccount-duplicateEmail');
+          if (isGuardedLandingRoute()) {
+            const guard = await runLandingGuard('saveAccount-duplicateEmail');
             if (guard.blocked) return;
           }
           showSaveAccountMessage('Account saved successfully! You are now logged in.', 'success');
@@ -15092,6 +15323,7 @@ function handleLogout() {
   state.fullOrder = null;
   state.billingPeriod = '';
   state.subscriptionStartDate = null;
+  state.activationDateTouched = false;
   state.discountCode = null;
   state.discountApplied = false;
   setPaymentOutcome('none');
@@ -15865,7 +16097,7 @@ function updateActivationDatePeriodHint() {
   const pickRadio = document.getElementById('activationDatePick');
   const todayStr = getTodayLocalDateString();
   const startStr = (pickRadio?.checked && dateInput?.value) ? dateInput.value : todayStr;
-  const normalizedStart = startStr < todayStr ? todayStr : startStr;
+  const normalizedStart = clampActivationDateString(startStr);
 
   const startDate = new Date(`${normalizedStart}T12:00:00`);
   if (isNaN(startDate.getTime())) {
@@ -16084,12 +16316,14 @@ function updateActivationDateSection(category) {
     }
 
     dateInput.min = getTodayLocalDateString();
+    dateInput.max = getActivationDateMaxLocalDateString();
     if (nowRadio?.checked) {
       state.subscriptionStartDate = null;
       pickerWrap.hidden = true;
     } else {
       pickerWrap.hidden = false;
       if (dateInput.value) {
+        dateInput.value = clampActivationDateString(dateInput.value);
         state.subscriptionStartDate = dateInput.value;
       } else {
         dateInput.value = getTodayLocalDateString();
@@ -16947,7 +17181,7 @@ function handleGlobalClick(event) {
         document.querySelector('[data-category="15daypass"] .plan-card.selected') ||
         document.querySelector('[data-category="freetrial"] .plan-card.selected') ||
         (state.selectedProductId && (state.dayPassSubscriptions || []).some(p => String(p.id) === String(state.selectedProductId)));
-      if (is15DayPassSelected && !state.checkoutConfirmAccepted) {
+      if (is15DayPassSelected && !state.checkoutConfirmAccepted && !state.activationDateTouched) {
         openCheckoutConfirmModal();
         break;
       }
@@ -16973,8 +17207,11 @@ function handleGlobalClick(event) {
       if (dateInput) {
         const todayStr = getTodayLocalDateString();
         dateInput.min = todayStr;
+        dateInput.max = getActivationDateMaxLocalDateString();
         if (!dateInput.value) {
           dateInput.value = todayStr;
+        } else {
+          dateInput.value = clampActivationDateString(dateInput.value);
         }
         state.subscriptionStartDate = dateInput.value;
       }
@@ -16986,7 +17223,10 @@ function handleGlobalClick(event) {
       const dateInput = document.getElementById('activationDateInput');
       const pickRadio = document.getElementById('activationDatePick');
       if (pickRadio?.checked && dateInput?.value) {
-        state.subscriptionStartDate = dateInput.value;
+        // Typed dates bypass the picker's min/max UI — clamp before committing.
+        const clamped = clampActivationDateString(dateInput.value);
+        if (clamped !== dateInput.value) dateInput.value = clamped;
+        state.subscriptionStartDate = clamped;
       } else {
         state.subscriptionStartDate = null;
       }
@@ -16997,6 +17237,7 @@ function handleGlobalClick(event) {
           nextStep();
         }
       } else {
+        state.activationDateTouched = true;
         // Immediately reflect the newly selected date in UI
         updatePaymentOverview();
         // If the user is editing from checkout confirmation flow, re-open confirmation
@@ -17027,7 +17268,7 @@ function handleGlobalClick(event) {
       closeCheckoutConfirmModal();
       state.checkoutConfirmPendingAfterEdit = true;
       // Reuse the same change handler so the date input is shown when needed
-      handleChangeActivationDate();
+      handleChangeActivationDate({ preferPickDate: true });
       break;
     }
     case 'checkout-confirm-continue': {
@@ -17035,6 +17276,28 @@ function handleGlobalClick(event) {
       state.checkoutConfirmAccepted = true;
       closeCheckoutConfirmModal();
       handleCheckout();
+      break;
+    }
+    case 'landing-guard-swap': {
+      event.preventDefault();
+      // The guard verdict for this page load is void: the user is buying the
+      // non-guarded standard-price product instead.
+      state.landingGuardFallback = { requested: true };
+      state.landingGuardPromise = Promise.resolve({ blocked: false });
+      const blockerModal = document.getElementById('firstclimbBlockerModal');
+      if (blockerModal) blockerModal.style.display = 'none';
+      document.querySelectorAll('[data-action="submit-checkout"]').forEach((btn) => {
+        btn.disabled = false;
+        btn.style.pointerEvents = '';
+        btn.style.opacity = '';
+      });
+      try { refreshLoginUI(); } catch (_) {}
+      const fallbackProduct = resolveGuardFallbackProduct();
+      if (fallbackProduct) {
+        applyGuardFallbackProduct(fallbackProduct);
+      }
+      // No product yet (blocked before the catalog loaded): the gym-step
+      // auto-select honors landingGuardFallback.requested and picks it there.
       break;
     }
     case 'close-activation-modal': {
@@ -18162,7 +18425,7 @@ function handleEditCart() {
   updateMainSubtitle();
 }
 
-async function handleChangeActivationDate() {
+async function handleChangeActivationDate({ preferPickDate = false } = {}) {
   // Open the same activation modal in-place (no step navigation)
   const nowRadio = document.getElementById('activationDateNow');
   const pickRadio = document.getElementById('activationDatePick');
@@ -18174,10 +18437,20 @@ async function handleChangeActivationDate() {
     if (pickRadio) pickRadio.checked = true;
     if (pickerWrap) pickerWrap.hidden = false;
     if (dateInput) {
-      const todayStr = getTodayLocalDateString();
-      dateInput.min = todayStr;
-      dateInput.value = state.subscriptionStartDate < todayStr ? todayStr : state.subscriptionStartDate;
+      dateInput.min = getTodayLocalDateString();
+      dateInput.max = getActivationDateMaxLocalDateString();
+      dateInput.value = clampActivationDateString(state.subscriptionStartDate);
       state.subscriptionStartDate = dateInput.value;
+    }
+  } else if (preferPickDate) {
+    // Opened via the confirm modal's Edit: the user is here to pick a date, so
+    // preselect the date option with today prefilled. State commits on Fortsæt.
+    if (pickRadio) pickRadio.checked = true;
+    if (pickerWrap) pickerWrap.hidden = false;
+    if (dateInput) {
+      dateInput.min = getTodayLocalDateString();
+      dateInput.max = getActivationDateMaxLocalDateString();
+      dateInput.value = clampActivationDateString(dateInput.value);
     }
   } else {
     if (nowRadio) nowRadio.checked = true;
@@ -20263,7 +20536,8 @@ function updatePaymentOverview() {
     const label = payNowRow.querySelector('.payment-label');
     if (!label) return;
     const { isFreeFlow } = getFreeFlowCartState();
-    if (isFreeFlow) {
+    // 15-day pass is a fixed one-time price — the pro-rata explanation doesn't apply.
+    if (isFreeFlow || is15DayPass) {
       const existingWrapper = payNowRow.querySelector('.paynow-info-wrapper');
       if (existingWrapper) existingWrapper.remove();
       return;
@@ -20814,7 +21088,32 @@ function updatePaymentOverview() {
   if (DOM.payNow) {
     const amountText = formatCurrencyHalfKrone(state.totals.payNowAmount);
     DOM.payNow.textContent = isCampaignPayNowPending ? '—' : amountText;
-    
+
+    // 15-day pass campaign price: show the catalog original struck through with % off.
+    // Display only — coupon discounts keep using the subtotal/discount rows instead.
+    const paynowStack = DOM.payNow.closest('.payment-paynow-amount-stack');
+    let passWasRow = paynowStack?.querySelector('.payment-paynow-was');
+    const passProduct = currentProductForLabelCheck || productFromOrder;
+    const passCatalogKr = is15DayPass ? roundToHalfKrone(getProductPriceCents(passProduct || {}) / 100) : 0;
+    const passOriginalKr = is15DayPass && !isCampaignPayNowPending && !payNowBreakdown.hasDiscount && passCatalogKr > 0
+      ? getPlanCardOriginalPrice(passProduct, passCatalogKr)
+      : null;
+    if (paynowStack && Number.isFinite(passOriginalKr) && passOriginalKr > passCatalogKr) {
+      if (!passWasRow) {
+        passWasRow = document.createElement('span');
+        passWasRow.className = 'payment-paynow-was';
+        paynowStack.insertBefore(passWasRow, DOM.payNow);
+      }
+      const passPct = Math.round((1 - (passCatalogKr / passOriginalKr)) * 100);
+      passWasRow.innerHTML = sanitizeHTML(
+        `<span class="price-original">${formatPriceHalfKrone(passOriginalKr)} kr.</span>` +
+        (passPct > 0 ? `<span class="price-discount-badge">-${passPct}%</span>` : '')
+      );
+      passWasRow.style.display = '';
+    } else if (passWasRow) {
+      passWasRow.style.display = 'none';
+    }
+
     // Add period after "Pay now" label but before amount
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
     ensurePayNowLogicTooltip(payNowRow);
@@ -20832,9 +21131,23 @@ function updatePaymentOverview() {
           label.parentNode.insertBefore(periodElement, DOM.payNow);
         }
       }
+      const activationRow = document.querySelector('.cart-activation-period');
       if (is15DayPass) {
-        periodElement.innerHTML = `(${billingPeriodText}) <button type="button" class="change-date-link" data-action="change-activation-date">${t('activationDate.change')}</button>`;
+        // Dates + change CTA live on their own line under the Hjemmehal row.
+        periodElement.textContent = '';
+        if (activationRow) {
+          activationRow.innerHTML = sanitizeHTML(
+            `<span class="activation-period-label">${t('activationDate.periodLabel')}</span>`
+            + `<span class="activation-period-dates">${billingPeriodText}</span>`
+            + `<button type="button" class="change-date-link" data-action="change-activation-date" aria-label="${t('activationDate.changeCta')}">`
+            + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            + '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'
+            + '</svg></button>'
+          );
+          activationRow.style.display = '';
+        }
       } else {
+        if (activationRow) activationRow.style.display = 'none';
         periodElement.textContent = `(${billingPeriodText})`;
       }
     } else if (payNowRow) {
@@ -20843,6 +21156,8 @@ function updatePaymentOverview() {
       if (periodElement) {
         periodElement.textContent = '';
       }
+      const activationRow = document.querySelector('.cart-activation-period');
+      if (activationRow) activationRow.style.display = 'none';
     }
     
     // Verify this matches payment window price (only if order data is available)
@@ -21248,6 +21563,9 @@ function resetOrderStateForProductChange(reason = 'product-change') {
   state.addonIds.clear();
   state.cartItems = [];
   state.valueCardQuantities.clear();
+  // A date confirmed for the previous product says nothing about the new one:
+  // the checkout confirm modal must re-appear until the user chooses again.
+  state.activationDateTouched = false;
 
   // Deselect addon cards in UI so they match cleared addonIds
   document.querySelectorAll('.addon-card.selected, .plan-card.addon-card.selected').forEach((card) => {
@@ -21984,11 +22302,11 @@ async function handleCheckout() {
     return;
   }
 
-  if (isFirstClimbRoute()) {
-    const initGuard = await awaitFirstclimbGuard();
+  if (isGuardedLandingRoute()) {
+    const initGuard = await awaitLandingGuard();
     if (initGuard.blocked) return;
     if (isUserAuthenticated()) {
-      const guard = await runFirstclimbGuard('checkout-pre');
+      const guard = await runLandingGuard('checkout-pre');
       if (guard.blocked) return;
     }
   }
@@ -22382,8 +22700,8 @@ async function handleCheckout() {
         }
         
         console.log('[checkout] Customer created:', customerId);
-        if (isFirstClimbRoute()) {
-          const guard = await runFirstclimbGuard('checkout-post-create');
+        if (isGuardedLandingRoute()) {
+          const guard = await runLandingGuard('checkout-post-create');
           if (guard.blocked) {
             setCheckoutLoadingState(false);
             state.checkoutInProgress = false;
@@ -22410,8 +22728,8 @@ async function handleCheckout() {
               await syncAuthenticatedCustomerState();
               customerId = state.customerId || getTokenMetadata()?.username || getTokenMetadata()?.userName;
               if (customerId) state.customerId = String(customerId);
-              if (isFirstClimbRoute()) {
-                const guard = await runFirstclimbGuard('checkout-duplicateEmail');
+              if (isGuardedLandingRoute()) {
+                const guard = await runLandingGuard('checkout-duplicateEmail');
                 if (guard.blocked) {
                   setCheckoutLoadingState(false);
                   state.checkoutInProgress = false;
@@ -22472,9 +22790,9 @@ async function handleCheckout() {
       console.log('[checkout] User is authenticated');
     }
 
-    // /99kr: final guard once customer id is known — blocks order creation.
-    if (isFirstClimbRoute()) {
-      const guard = await runFirstclimbGuard('checkout-pre-order');
+    // Guarded landing routes: final guard once customer id is known — blocks order creation.
+    if (isGuardedLandingRoute()) {
+      const guard = await runLandingGuard('checkout-pre-order');
       if (guard.blocked) {
         setCheckoutLoadingState(false);
         state.checkoutInProgress = false;
@@ -24613,6 +24931,16 @@ function resolvePurchaseTrackingMetadata(order, storedOrder = null, storedCustom
   return metadata;
 }
 
+// purchase_99kr attribution must key on the FIRSTCLIMB labels specifically,
+// not the active route's guard labels — a /15dage order carries its own
+// blocking label and must never dual-fire the 99kr conversion event.
+const FIRSTCLIMB_PURCHASE_LABELS = Object.freeze(['første gang', 'firstclimb']);
+
+function productHasFirstclimbPurchaseLabel(product) {
+  const labels = Array.isArray(product?.productLabels) ? product.productLabels : [];
+  return labels.some((label) => FIRSTCLIMB_PURCHASE_LABELS.includes(normalizeGuardLabelName(label?.name)));
+}
+
 function orderHasFirstclimbBlockingProduct(order) {
   if (!order) return false;
   const lineGroups = [
@@ -24624,7 +24952,7 @@ function orderHasFirstclimbBlockingProduct(order) {
   for (const group of lineGroups) {
     if (!Array.isArray(group)) continue;
     for (const item of group) {
-      if (productHasFirstclimbBlockingLabel(item?.product)) return true;
+      if (productHasFirstclimbPurchaseLabel(item?.product)) return true;
     }
   }
   return false;
@@ -28494,10 +28822,10 @@ function nextStep(fromStep) {
   // CRITICAL: When going from step 1 (gym selection), always go to step 2 (membership selection)
   // Never skip to any other step - this prevents navigation bugs
   if (currentStep === 1) {
-    // /99kr (LandingFirstClimb): single-product flow. Skip step 2 entirely —
-    // auto-select the firstclimb value card and jump straight to the form/checkout step.
-    if (isFirstClimbRoute()) {
-      advanceFirstClimbFromGym();
+    // Single-product landing flows (/99kr, /15dage): skip step 2 entirely —
+    // auto-select the product and jump straight to the form/checkout step.
+    if (isAutoSelectLandingRoute()) {
+      advanceSingleProductLandingFromGym();
       return;
     }
     state.currentStep = 2;
@@ -29178,16 +29506,16 @@ function updateStepIndicator() {
 
   // Map state.currentStep to indicator step index
   // Default flow: Step 1 → 0 (Home Gym), Step 2 → 1 (Access), Step 4 → 2 (Send)
-  // /99kr flow: Access is hidden, so Step 1 → 0 (Home Gym), Step 4 → 1 (Send)
+  // Single-product landing flows (/99kr, /15dage): Access is hidden, so Step 1 → 0 (Home Gym), Step 4 → 1 (Send)
   // Step 3 is always skipped (Boost is hidden); Step 5 hides the indicator (handled above).
-  const firstClimbFlow = isFirstClimbRoute();
+  const singleProductFlow = isAutoSelectLandingRoute();
   let visibleCurrentIndex = -1;
   if (state.currentStep === 1) {
     visibleCurrentIndex = 0;
-  } else if (state.currentStep === 2 && !firstClimbFlow) {
+  } else if (state.currentStep === 2 && !singleProductFlow) {
     visibleCurrentIndex = 1;
   } else if (state.currentStep === 4) {
-    visibleCurrentIndex = firstClimbFlow ? 1 : 2;
+    visibleCurrentIndex = singleProductFlow ? 1 : 2;
   } else {
     // For step 5 or any other step, hide indicator (already handled above)
     return;
@@ -30218,6 +30546,10 @@ function getPlanCardOriginalPrice(product, discountedPriceDKK) {
 
 function getPlanCardOriginalPriceFallbackDKK(product) {
   if (!product || isFitnessMembership(product)) return 0;
+  // Standard 15-day pass price (BRP catalog anchor; keep in sync with the
+  // regular price configured in BRP). BRP API3 sends only the discounted
+  // amount during campaigns, so the original cannot come from the API.
+  if (has15DayPassLabel(product)) return 350;
   const text = [
     product?.name,
     product?.externalDescription,
@@ -30430,6 +30762,7 @@ const FAQ_DATA = {
   ],
   '15daypass': [
     { q: 'faq.15daypass.howItWorks.q', a: 'faq.15daypass.howItWorks.a' },
+    { q: 'faq.15daypass.activation.q', a: 'faq.15daypass.activation.a' },
     { q: 'faq.15daypass.validity.q', a: 'faq.15daypass.validity.a' },
     { q: 'faq.15daypass.access.q', a: 'faq.15daypass.access.a' }
   ],
