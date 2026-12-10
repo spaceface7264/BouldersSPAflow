@@ -9131,6 +9131,10 @@ body.firstclimb-flow .summary-edit-btn {
 
 .payment-paynow-amount-stack .payment-amount {
     margin-left: 0;
+    /* The row-level `align-self: baseline` means flex-start in this column
+       stack, which left-aligns the price; pin it to the right edge with the
+       strikethrough/save row above it. */
+    align-self: flex-end;
 }
 
 .payment-paynow-was {
