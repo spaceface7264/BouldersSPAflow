@@ -9035,29 +9035,28 @@ body.firstclimb-flow .summary-edit-btn {
     gap: 8px;
 }
 
-/* One-off purchases (15-day pass): label + sub-label stacked left, price
-   block right. Grid instead of a DOM wrapper so the non-15day flex layout
-   and the period-element insertion logic stay untouched. */
+/* One-off purchases (15-day pass): label + sub-label stacked left (JS wraps
+   them in .paynow-label-stack), price block right. The wrapper is removed
+   again when a non-pass product takes over. */
 .payment-overview-paynow-row.paynow-oneoff {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 8px;
-    align-items: start;
+    align-items: flex-start;
+}
+
+.paynow-oneoff .paynow-label-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
 }
 
 .paynow-oneoff .payment-label {
-    grid-column: 1;
-    grid-row: 1;
     font-weight: 700;
 }
 
 .paynow-oneoff .paynow-sublabel {
-    grid-column: 1;
-    grid-row: 2;
     font-size: var(--font-size-xs);
     font-weight: 400;
     color: var(--color-text-secondary);
-    margin-top: 2px;
 }
 
 .paynow-oneoff .payment-label-period {
@@ -9065,14 +9064,13 @@ body.firstclimb-flow .summary-edit-btn {
 }
 
 .paynow-oneoff .payment-paynow-amount-stack {
-    grid-column: 2;
-    grid-row: 1 / span 2;
+    gap: 2px;
 }
 
-.paynow-oneoff .payment-amount {
+.payment-overview-paynow-row.paynow-oneoff .payment-amount {
     font-size: 26px;
     font-weight: 700;
-    line-height: 1.15;
+    line-height: 1.1;
 }
 
 .payment-overview-paynow-row .payment-label {

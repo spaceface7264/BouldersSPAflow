@@ -366,10 +366,14 @@ function updatePunchCardPaymentOverview() {
     // Hide the 15-day pass strikethrough row if the user switched to a punch card.
     const payNowWas = document.querySelector('.payment-paynow-was');
     if (payNowWas) payNowWas.style.display = 'none';
-    const paynowSubLabel = document.querySelector('.paynow-sublabel');
-    if (paynowSubLabel) paynowSubLabel.style.display = 'none';
-    document.querySelector('.payment-overview-paynow-row.paynow-oneoff')?.classList.remove('paynow-oneoff');
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
+    const paynowLabelStack = payNowRow?.querySelector('.paynow-label-stack');
+    if (paynowLabelStack) {
+      const paynowLabel = paynowLabelStack.querySelector('.payment-label');
+      if (paynowLabel) payNowRow.insertBefore(paynowLabel, paynowLabelStack);
+      paynowLabelStack.remove();
+    }
+    payNowRow?.classList.remove('paynow-oneoff');
     const periodElement = payNowRow?.querySelector('.payment-label-period');
     if (periodElement) periodElement.textContent = '';
     // Punch-card cart has no activation window: hide the 15-day pass date row.
@@ -21123,24 +21127,36 @@ function updatePaymentOverview() {
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
     ensurePayNowLogicTooltip(payNowRow);
 
-    // 15-day pass: one-off purchase — stack a "one-time amount, incl. VAT"
-    // sub-label under "Betal nu" and let CSS enlarge the amount (.paynow-oneoff).
+    // 15-day pass: one-off purchase — wrap the label in a column stack with a
+    // "one-time amount, incl. VAT" sub-label; CSS enlarges the amount
+    // (.paynow-oneoff). Unwrapped again when a non-pass product takes over, so
+    // the period-element insertion logic never lands inside the wrapper.
     if (payNowRow) {
-      let subLabelEl = payNowRow.querySelector('.paynow-sublabel');
       if (is15DayPass) {
         const labelEl = payNowRow.querySelector('.payment-label');
-        if (!subLabelEl && labelEl) {
+        let labelStack = payNowRow.querySelector('.paynow-label-stack');
+        if (labelEl && !labelStack) {
+          labelStack = document.createElement('span');
+          labelStack.className = 'paynow-label-stack';
+          labelEl.parentNode.insertBefore(labelStack, labelEl);
+          labelStack.appendChild(labelEl);
+        }
+        let subLabelEl = payNowRow.querySelector('.paynow-sublabel');
+        if (!subLabelEl && labelStack) {
           subLabelEl = document.createElement('span');
           subLabelEl.className = 'paynow-sublabel';
-          labelEl.parentNode.insertBefore(subLabelEl, labelEl.nextSibling);
+          labelStack.appendChild(subLabelEl);
         }
-        if (subLabelEl) {
-          subLabelEl.textContent = t('cart.payNowOneOff') || 'One-time amount, incl. VAT';
-          subLabelEl.style.display = '';
-        }
+        if (labelEl) labelEl.textContent = (t('cart.payNow') || 'Pay now').replace(/:\s*$/, '');
+        if (subLabelEl) subLabelEl.textContent = t('cart.payNowOneOff') || 'One-time amount, incl. VAT';
         payNowRow.classList.add('paynow-oneoff');
       } else {
-        if (subLabelEl) subLabelEl.style.display = 'none';
+        const labelStack = payNowRow.querySelector('.paynow-label-stack');
+        if (labelStack) {
+          const labelEl = labelStack.querySelector('.payment-label');
+          if (labelEl) payNowRow.insertBefore(labelEl, labelStack);
+          labelStack.remove();
+        }
         payNowRow.classList.remove('paynow-oneoff');
       }
     }
