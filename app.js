@@ -9027,8 +9027,8 @@ function populateBoostModal() {
 
 const BOOST_MODAL_OPEN_DELAY_MS = 50;
 
-// Temporary kill switch. Set to true to offer the boost upsell modal again.
-const BOOST_MODAL_ENABLED = false;
+// Temporary kill switch. Set to false to stop offering the boost upsell modal.
+const BOOST_MODAL_ENABLED = true;
 
 const BLACK_WEEK_BOOST_PROMPTED_KEY = 'boulders_bw_boost_prompted';
 
@@ -9345,7 +9345,10 @@ async function loadBoostProducts(selectedPlanProduct = null) {
   productSources.forEach((product) => {
     const includeByDefaultBoost = selectedPlanHasBoost && hasProductLabel(product, 'boostproduct');
     const includeByBoostCampaign = selectedPlanHasBoostCampaign && hasProductLabel(product, 'boostcampaignproduct');
-    if ((includeByDefaultBoost || includeByBoostCampaign) && product.id) {
+    // Black Week coffee cards keep the boostProduct label in BRP but are priced
+    // for the campaign only (0 kr outside it) — never offer them here.
+    const isBlackWeekCoffee = BLACK_WEEK_COFFEE_LABELS.some((label) => hasProductLabel(product, label));
+    if ((includeByDefaultBoost || includeByBoostCampaign) && !isBlackWeekCoffee && product.id) {
       const productId = String(product.id);
       if (!seenIds.has(productId)) {
         seenIds.add(productId);
@@ -25044,6 +25047,7 @@ function isFirstClimbPurchase(order = null, storedOrder = null) {
 const SALES_ATTRIBUTION_KEY = 'boulders_sales_attribution';
 const SALES_ATTRIBUTION_LS_KEY = 'boulders_sales_attribution_v2';
 const SALES_LOGGED_KEY = 'boulders_sales_logged';
+const TRYBE_ORDER_SENT_KEY = 'boulders_trybe_order_sent';
 const SALES_ATTRIBUTION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function hasSalesStatisticsConsent() {
@@ -25307,6 +25311,47 @@ function logLiveSale(orderId) {
   }
 }
 
+// Fire-and-forget: hand the order id to the Worker, which verifies the order
+// is paid in BRP and forwards amount/items to Trybe. Once per order, and it
+// must never block or break checkout.
+function sendTrybeOrderPing(orderId) {
+  try {
+    if (!orderId) return;
+    const key = String(orderId);
+    let sent = [];
+    try { sent = JSON.parse(sessionStorage.getItem(TRYBE_ORDER_SENT_KEY) || '[]'); } catch (_) {}
+    if (sent.includes(key)) return;
+
+    const accessToken = typeof window.getAccessToken === 'function' ? window.getAccessToken() : null;
+    if (!accessToken) return;
+
+    let trybeVid = null;
+    try {
+      trybeVid = window.trybe ? window.trybe.getVisitorId() : null;
+    } catch (_) {}
+
+    fetch('/api/trybe/order', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ orderId: key, trybeVid }),
+      keepalive: true,
+    })
+      .then((resp) => resp.json().catch(() => null))
+      .then((result) => {
+        if (result?.ok) {
+          try { sessionStorage.setItem(TRYBE_ORDER_SENT_KEY, JSON.stringify([...sent, key].slice(-20))); } catch (_) {}
+        }
+        devLog('[Trybe]', result);
+      })
+      .catch((err) => devWarn('[Trybe] failed (non-blocking):', err?.message || err));
+  } catch (err) {
+    devWarn('[Trybe] threw (suppressed):', err);
+  }
+}
+
 function trackConfirmedPurchase({ order, orderId, storedOrder = null, storedCustomer = null } = {}) {
   if (!orderId) {
     devWarn('[GTM] purchase not tracked: missing orderId');
@@ -25314,6 +25359,7 @@ function trackConfirmedPurchase({ order, orderId, storedOrder = null, storedCust
   }
 
   logLiveSale(orderId);
+  sendTrybeOrderPing(orderId);
 
   if (isPurchaseAlreadyTracked(orderId)) {
     devLog('[GTM] purchase already tracked for order', orderId);
