@@ -10,7 +10,7 @@ Constraints that shape the design:
 
 - The catalog (products, prices, gyms, coupons, subscriptions) lives in BRP and is the source of truth. We do not have a database of our own.
 - Danish-first market. Copy, currency rounding, postal-code lookup, and timezone behavior all assume DK defaults.
-- Marketing runs paid campaigns that point at specific URLs (`/freetrial`, `/membership-offer`, `/99kr`) and need bespoke landing pages without each becoming its own deploy.
+- Marketing runs paid campaigns that point at specific URLs (`/freetrial`, `/membership-offer`, `/99kr`, `/15dage`, `/black-week`) and need bespoke landing pages without each becoming its own deploy.
 - Deploys land on Cloudflare Pages; there is no traditional backend server we own — only Pages Functions for the API proxy and a couple of helpers.
 
 ## Two apps in one tree (and why)
@@ -38,10 +38,14 @@ In-flight async work is deduped with module-level promises (`orderCreationPromis
 There is no router library. Landing variants live in `LANDING_ROUTE_CONFIG` at the top of `app.js`:
 
 ```
-/freetrial         → LandingFreeTrial,        labelKey: 'LandingFreeTrial',     mode: 'single'
+/freetrial         → LandingFreeTrial,        labelKey: 'LandingFreeTrial',      mode: 'single'
 /membership-offer  → LandingFirstMonthFree,   labelKey: 'LandingFirstMonthFree', mode: 'multi'
-/99kr              → LandingFirstClimb,       labelKey: 'firstclimb',           mode: 'single'
+/99kr              → LandingFirstClimb,       labelKey: 'firstclimb',            mode: 'single', guard
+/black-week        → LandingBlackWeek,        labelKey: 'blackweek',             mode: 'multi' (time-windowed)
+/15dage            → Landing15DayPass,        labelKey: '15_day_259',            mode: 'single', guard
 ```
+
+Routes with `guard` run a one-per-customer eligibility check (`runLandingGuard`): a customer who ever held a product carrying one of the route's `guard.blockingLabels` is blocked — at page load for authenticated arrivals, and again at login, account creation, and checkout. API failures never false-block. `/15dage`'s guard additionally offers blocked customers a one-click swap to the standard-price pass (`guard.fallbackProduct`) instead of logging them out.
 
 `resolveLandingRouteConfig()` reads `window.location.pathname` once on load. The `labelKey` is a BRP product label — the route filters BRP's product catalog to whatever carries that label, so marketing can launch a new campaign by attaching a label to a product in BRP without a code change. `mode: 'single'` auto-selects the one matching product; `mode: 'multi'` shows a chooser. `NON_INDEXABLE_PATHS` lists routes that get `<meta name="robots" content="noindex">` injected so paid landing pages don't compete with the canonical home page in search.
 
@@ -57,12 +61,13 @@ BRP doesn't model "this is a membership" vs. "this is a punch card" — everythi
 | `Public`               | Regular membership shown on the main step.                             |
 | `PublicCampaign`       | Time-bound campaign card; lives in `state.campaignSubscriptions`/`campaignValueCards` with a countdown driven by `state.campaignEndDate`. |
 | `15-Day Trial Pass`    | Day-pass product surfaced separately so it can have its own activation-date picker (`state.subscriptionStartDate`). |
-| `firstclimb`           | Routing signal for `/99kr` "Your First Climb"; the landing route filters BRP's catalog to products carrying this label. Kept in the blocking list defensively against historical product records. |
-| `Første Gang`          | One-per-customer blocking signal for `/99kr`. Customers who have ever held a product carrying this label are blocked from the offer. Decoupled from `firstclimb` so the blocking allowance can extend to other future products without changing routing. |
+| `firstclimb`           | Routing signal for `/99kr` "Your First Climb"; the landing route filters BRP's catalog to products carrying this label. Kept in `/99kr`'s blocking list defensively against historical product records. |
+| `Første Gang`          | One-per-customer blocking signal for `/99kr` (its `guard.blockingLabels`). Customers who have ever held a product carrying this label are blocked from the offer. Decoupled from `firstclimb` so the blocking allowance can extend to other products without changing routing. Also pinned in `FIRSTCLIMB_PURCHASE_LABELS` for `purchase_99kr` GTM attribution, so other guarded routes never dual-fire it. |
+| `15_day_259`           | Routing + blocking signal for `/15dage` (both its `labelKey` and its `guard.blockingLabels`). On the discounted pass (product number 859) only — the standard pass and the free trial deliberately don't carry it, so prior holders of those are not blocked. |
 | `boostProduct`         | Surfaced in a separate boost modal, not the main flow.                 |
 | `availableFor: PUBLIC` | BRP-native field used as a fallback signal when labels are absent.     |
 
-The match is case-insensitive and whitespace-collapsed (`normalizeFirstclimbLabelName`) because BRP allows free-form label naming. This is the place where "did marketing launch the campaign correctly?" answers come from — verify the label on the product in BRP first.
+The match is case-insensitive, whitespace-collapsed, and NFC-normalized (`normalizeGuardLabelName`) because BRP allows free-form label naming and sometimes returns decomposed Unicode for `ø`. This is the place where "did marketing launch the campaign correctly?" answers come from — verify the label on the product in BRP first.
 
 ### Money
 
