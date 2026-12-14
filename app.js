@@ -9027,8 +9027,8 @@ function populateBoostModal() {
 
 const BOOST_MODAL_OPEN_DELAY_MS = 50;
 
-// Temporary kill switch. Set to true to offer the boost upsell modal again.
-const BOOST_MODAL_ENABLED = false;
+// Temporary kill switch. Set to false to stop offering the boost upsell modal.
+const BOOST_MODAL_ENABLED = true;
 
 const BLACK_WEEK_BOOST_PROMPTED_KEY = 'boulders_bw_boost_prompted';
 
@@ -9345,7 +9345,10 @@ async function loadBoostProducts(selectedPlanProduct = null) {
   productSources.forEach((product) => {
     const includeByDefaultBoost = selectedPlanHasBoost && hasProductLabel(product, 'boostproduct');
     const includeByBoostCampaign = selectedPlanHasBoostCampaign && hasProductLabel(product, 'boostcampaignproduct');
-    if ((includeByDefaultBoost || includeByBoostCampaign) && product.id) {
+    // Black Week coffee cards keep the boostProduct label in BRP but are priced
+    // for the campaign only (0 kr outside it) — never offer them here.
+    const isBlackWeekCoffee = BLACK_WEEK_COFFEE_LABELS.some((label) => hasProductLabel(product, label));
+    if ((includeByDefaultBoost || includeByBoostCampaign) && !isBlackWeekCoffee && product.id) {
       const productId = String(product.id);
       if (!seenIds.has(productId)) {
         seenIds.add(productId);
