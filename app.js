@@ -9096,7 +9096,8 @@ function maybeShowBlackWeekBoostUpsell() {
 
 // Show boost modal (uses same modal infrastructure as addons)
 async function showBoostModal(options = {}) {
-  if (!BOOST_MODAL_ENABLED && !isBlackWeekBoostUpsellActive()) return;
+  if (!BOOST_MODAL_ENABLED && !isBlackWeekBoostUpsellActive()
+    && !hasBoostLabel(resolveSelectedAccessProduct())) return;
   ensureAddonsModal();
   
   // Ensure products are loaded first
@@ -9124,7 +9125,25 @@ async function showBoostModal(options = {}) {
   if (!options.productsPreloaded && !isBlackWeekBoostUpsellActive()) {
     await loadBoostProducts(resolveSelectedAccessProduct());
   }
-  
+
+  // Campaign plans bundle a free (0 kr) boost product — start it selected so
+  // closing or skipping the modal still keeps the gift in the cart.
+  if (!isBlackWeekBoostUpsellActive()) {
+    let preselected = false;
+    (state.boostProducts || []).forEach((product) => {
+      const id = product?.id;
+      if (id == null || getAddonPrice(product) > 0) return;
+      if (!state.addonIds.has(id) && !state.addonIds.has(String(id))) {
+        state.addonIds.add(id);
+        preselected = true;
+      }
+    });
+    if (preselected) {
+      updateCartSummary();
+      updateCheckoutButton();
+    }
+  }
+
   // Show modal first so sheet container is in layout (CSS: flex centering, no inline position)
   addonsModal.style.display = 'flex';
   addonsModal.style.alignItems = 'center';
@@ -9223,10 +9242,13 @@ function resolveSelectedAccessProduct() {
   return productPools.find((product) => String(product?.id) === selectedId) || null;
 }
 
-// Check if a product should trigger boost modal ("boost" or "boostCampaign")
+// Check if a product should trigger boost modal ("boost" or "boostCampaign").
+// boostCampaign plans bypass the kill switch: the campaign bundles a free
+// boost product that must be offered (and preselected) at plan selection.
 function hasBoostLabel(product) {
+  if (hasProductLabel(product, 'boostcampaign')) return true;
   if (!BOOST_MODAL_ENABLED) return false;
-  return hasProductLabel(product, 'boost') || hasProductLabel(product, 'boostcampaign');
+  return hasProductLabel(product, 'boost');
 }
 
 function has15DayPassLabel(product) {
@@ -18135,16 +18157,28 @@ function toggleAddon(addonId, button) {
       state.boostCoffeeQtys[String(numericId)] = Math.max(1, getBoostCoffeeQty(numericId));
     }
     if (card && typeof card._bwRefreshQty === 'function') card._bwRefreshQty();
-  } else if (state.addonIds.has(addonId)) {
-    state.addonIds.delete(addonId);
   } else {
-    state.addonIds.add(addonId);
+    // Same normalization as above: the preselected free campaign product is
+    // stored under its numeric id while the delegated button handler passes a
+    // string — treat both forms as one selection.
+    const numericId = getProductNumericId(addonId);
+    const wasSelected = state.addonIds.has(addonId)
+      || state.addonIds.has(numericId)
+      || state.addonIds.has(String(numericId));
+    state.addonIds.delete(addonId);
+    if (numericId != null) {
+      state.addonIds.delete(numericId);
+      state.addonIds.delete(String(numericId));
+    }
+    if (!wasSelected) {
+      state.addonIds.add(numericId != null ? numericId : addonId);
+    }
   }
 
   if (card) {
     const isSelected = bwCoffeeProduct && isBlackWeekCoffeeProduct(bwCoffeeProduct)
       ? state.addonIds.has(getProductNumericId(addonId))
-      : state.addonIds.has(addonId);
+      : (state.addonIds.has(addonId) || state.addonIds.has(getProductNumericId(addonId)));
     card.classList.toggle('selected', isSelected);
 
     // Update button text if it's a button
