@@ -1320,8 +1320,10 @@ function productHasActiveBlockingLabel(product) {
 async function _landingGuardAuthFetch(path) {
   const token = (typeof window.getAccessToken === 'function') ? window.getAccessToken() : null;
   if (!token) throw new Error('No access token for customer history fetch');
+  // authAPI.baseUrl is '' on localhost (same-origin Vite proxy) — `|| null`
+  // would turn that into a literal "null/" URL prefix and 404 every source.
   const url = buildApiUrl({
-    baseUrl: authAPI?.baseUrl || null,
+    baseUrl: authAPI?.baseUrl ?? '',
     useProxy: authAPI?.useProxy ?? false,
     path,
   });
@@ -1460,7 +1462,9 @@ async function collectLandingGuardCustomerProductIds(customerId) {
   const [subs, valueCards, receipts] = await Promise.all([
     safeFetch(`/api/ver3/customers/${customerId}/subscriptions?includeInactive=true`),
     safeFetch(`/api/ver3/customers/${customerId}/valuecards`),
-    safeFetch(`/api/ver3/customers/${customerId}/receipts`),
+    // Default period is only the last 365 days — pin the start so older
+    // firstclimb purchases still count as blocking history.
+    safeFetch(`/api/ver3/customers/${customerId}/receipts?period.start=2023-01-01`),
   ]);
   const addRef = (ref) => {
     const id = ref?.id ?? ref?.productId ?? ref?.product?.id;
@@ -1493,6 +1497,25 @@ async function collectLandingGuardCustomerProductIds(customerId) {
     sourcesOk += 1;
     receipts.forEach((r) => {
       (r?.receiptItems || r?.items || []).forEach((item) => addRef(item?.product || item));
+    });
+    // The list endpoint returns ReceiptOutRef (id/number/created/amount) with
+    // no item lines, so a redeemed value card that has dropped out of
+    // /valuecards is invisible without fetching each receipt in full.
+    const detailLimit = 20;
+    const refsNeedingDetail = receipts
+      .filter((r) => r?.id != null
+        && !(Array.isArray(r?.receiptItems) && r.receiptItems.length)
+        && !(Array.isArray(r?.items) && r.items.length))
+      .sort((a, b) => new Date(b?.created || 0) - new Date(a?.created || 0))
+      .slice(0, detailLimit);
+    if (receipts.length > detailLimit) {
+      console.log(`[landing guard] receipt detail fetch capped at ${detailLimit} of ${receipts.length} receipts (newest first)`);
+    }
+    const receiptDetails = await Promise.all(
+      refsNeedingDetail.map((r) => safeFetch(`/api/ver3/customers/${customerId}/receipts/${r.id}`))
+    );
+    receiptDetails.forEach((detail) => {
+      (detail?.items || detail?.receiptItems || []).forEach((item) => addRef(item?.product || item));
     });
   }
   const purchaseHistoryVerified = valueCardsOk
@@ -1548,10 +1571,21 @@ async function customerHasLandingBlockingHistory(customerId) {
     return false;
   }
 
-  for (const id of ids) {
-    if (catalogProductId && id === catalogProductId) return true;
-    let product = null;
-    try { product = await resolveProductForLandingGuardCheck(id); } catch (_) {}
+  // Receipts can contribute many unrelated article ids (coffee, rental, …).
+  // Resolve them in parallel and bounded so the guard stays fast at checkout;
+  // anything past the cap is skipped (fail-open, same as other gaps).
+  const resolveLimit = 25;
+  const idsToResolve = Array.from(ids).slice(0, resolveLimit);
+  if (ids.size > resolveLimit) {
+    console.log(`[landing guard] product resolution capped at ${resolveLimit} of ${ids.size} ids`);
+  }
+  const resolved = await Promise.all(idsToResolve.map(async (id) => {
+    if (catalogProductId && id === catalogProductId) return { id, catalogMatch: true };
+    try { return { id, product: await resolveProductForLandingGuardCheck(id) }; }
+    catch (_) { return { id, product: null }; }
+  }));
+  for (const { id, catalogMatch, product } of resolved) {
+    if (catalogMatch) return true;
     if (product && productHasActiveBlockingLabel(product)) {
       console.log('[landing guard] blocking product detected in customer history:', { id, name: product?.name });
       return true;
@@ -21746,8 +21780,9 @@ function buildBrpRequestHeaders() {
 }
 
 function buildBrpApiUrl(path) {
+  // '' (localhost same-origin proxy) is a valid baseUrl — don't null it.
   return buildApiUrl({
-    baseUrl: authAPI?.baseUrl || null,
+    baseUrl: authAPI?.baseUrl ?? '',
     useProxy: authAPI?.useProxy ?? false,
     path,
   });
