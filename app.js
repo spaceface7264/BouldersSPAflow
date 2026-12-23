@@ -10011,7 +10011,9 @@ const translations = {
     'form.member.saving': 'Gemmer...',
     'form.member.saved': 'Gemt.',
     'form.member.savedMark': 'Gemt',
-    'form.member.addAnother': 'Tilføj et andet barn',
+    'form.member.addAnother': 'Medlemskab til et nyt barn',
+    'form.member.editNew': 'Ret oplysninger for {name}',
+    'form.member.editTitle': 'Ret barnets oplysninger',
     'form.member.onAccount': 'Allerede på din konto',
     'form.member.alreadyHas': 'Har allerede {product}',
     'form.member.membershipUnknown': 'Medlemskab kunne ikke tjekkes',
@@ -10531,7 +10533,9 @@ const translations = {
     'form.member.saving': 'Saving...',
     'form.member.saved': 'Saved.',
     'form.member.savedMark': 'Saved',
-    'form.member.addAnother': 'Add another child',
+    'form.member.addAnother': 'Membership for a new child',
+    'form.member.editNew': 'Edit details for {name}',
+    'form.member.editTitle': 'Edit the child\'s details',
     'form.member.onAccount': 'Already on your account',
     'form.member.alreadyHas': 'Already has {product}',
     'form.member.membershipUnknown': 'Membership could not be checked',
@@ -11016,7 +11020,9 @@ const translations = {
     'form.member.saving': 'Speichert...',
     'form.member.saved': 'Gespeichert.',
     'form.member.savedMark': 'Gespeichert',
-    'form.member.addAnother': 'Weiteres Kind hinzufügen',
+    'form.member.addAnother': 'Mitgliedschaft für ein neues Kind',
+    'form.member.editNew': 'Angaben für {name} ändern',
+    'form.member.editTitle': 'Angaben des Kindes ändern',
     'form.member.onAccount': 'Bereits auf deinem Konto',
     'form.member.alreadyHas': 'Hat bereits {product}',
     'form.member.membershipUnknown': 'Mitgliedschaft konnte nicht geprüft werden',
@@ -23475,7 +23481,28 @@ function updateMemberSaveButtonState() {
   button.classList.toggle('valid', state.pickedMemberId != null);
 }
 
+/** The new child not yet created in BRP. An order covers one child, so there is at most one. */
+function pendingNewMember() {
+  return (state.existingMembers || []).find((person) => Number(person.id) === PENDING_MEMBER_ID) || null;
+}
+
+/** With a new child in the list the button edits that child, otherwise it starts a new one. */
+function syncAddMemberCopy() {
+  const pending = pendingNewMember();
+  const label = document.getElementById('addAnotherMemberText');
+  const icon = document.getElementById('addAnotherMemberIcon');
+  const title = document.getElementById('memberNewTitle');
+  if (label) {
+    label.textContent = pending
+      ? t('form.member.editNew').replaceAll('{name}', () => pending.firstName)
+      : t('form.member.addAnother');
+  }
+  if (icon) icon.textContent = pending ? '✎' : '+';
+  if (title) title.textContent = t(pending ? 'form.member.editTitle' : 'form.member.newChild');
+}
+
 function refreshMemberCopy() {
+  syncAddMemberCopy();
   const handoff = state.guardianHandoffActive === true;
   const name = memberDisplayName();
   const onThisOrder = memberOnThisOrder() && !handoff;
@@ -23933,9 +23960,15 @@ function addAnotherMember() {
   state.pickedMemberLastName = null;
   state.memberBirthDate = null;
   state.addingMember = true;
-  ['memberFirstName', 'memberLastName', 'memberDateOfBirth', 'memberEmail'].forEach((id) => {
+  const pending = pendingNewMember();
+  Object.entries({
+    memberFirstName: pending?.firstName,
+    memberLastName: pending?.lastName,
+    memberDateOfBirth: pending?.birthDate,
+    memberEmail: '',
+  }).forEach(([id, value]) => {
     const field = document.getElementById(id);
-    if (field) field.value = '';
+    if (field) field.value = value || '';
   });
   clearMemberFieldErrors();
   renderExistingMembers(state.existingMembers);
