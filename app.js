@@ -44,8 +44,7 @@ import {
 import { formatDateDMY } from './utils/date.js';
 import { showToast } from './utils/toast.js';
 import { getErrorMessage, extractErrorFields } from './utils/errors.js';
-import { isValidCardNumber, isValidExpiryDate } from './utils/validation.js';
-import { highlightFieldError } from './utils/dom.js';
+import { highlightFieldError, patchChildren } from './utils/dom.js';
 import { getApiConfig } from './utils/apiConfig.js';
 import {
   calculateGymDistances,
@@ -88,6 +87,63 @@ let posthogIdentifiedCustomerId = null;
 /** GoActive / BRP app id for Boulders. Required so reset emails link to boulders.goactivebooking.com/resetPassword. */
 const BOULDERS_GOACTIVE_APP_ID = 416;
 
+/** Support contact used by mailto links and receipt fallbacks (i18n copy spells it out separately). */
+const SUPPORT_EMAIL = 'medlem@boulders.dk';
+
+/** Seller details shown on the receipt when the business unit payload lacks them. */
+const RECEIPT_SELLER_FALLBACK = Object.freeze({
+  name: 'Boulders ApS',
+  address: 'Graham Bells Vej 18A, 8200 Aarhus DK',
+  cvr: '32777651',
+  phone: '+45 72100019',
+  email: SUPPORT_EMAIL,
+});
+
+/** BRP order status id for "Betalet" (paid). */
+const PAID_ORDER_STATUS_ID = 2;
+
+function isOrderPaidStatus(order) {
+  return order?.orderStatus?.name === 'Betalet' || order?.orderStatus?.id === PAID_ORDER_STATUS_ID;
+}
+
+/**
+ * The three payment flags are mutually exclusive; every transition must set
+ * all of them. 'none' clears all three (initial/reset state).
+ */
+function setPaymentOutcome(outcome) {
+  state.paymentConfirmed = outcome === 'confirmed';
+  state.paymentFailed = outcome === 'failed';
+  state.paymentPending = outcome === 'pending';
+}
+
+/** Emails already used for account creation, persisted across sessions. */
+const CREATED_EMAILS_STORAGE_KEY = 'boulders_created_emails';
+
+/** Checkout order/customer snapshots survive the redirect to the payment portal. */
+const CHECKOUT_ORDER_STORAGE_KEY = 'boulders_checkout_order';
+const CHECKOUT_MEMBER_STORAGE_KEY = 'boulders_checkout_member';
+const CHECKOUT_CUSTOMER_STORAGE_KEY = 'boulders_checkout_customer';
+
+/** Consent checkboxes persist so a returning user doesn't re-tick them. */
+const PRIVACY_CONSENT_STORAGE_KEY = 'boulders_privacy_consent';
+const PRIVACY_CONSENT_TIMESTAMP_STORAGE_KEY = 'boulders_privacy_consent_timestamp';
+const TERMS_CONSENT_STORAGE_KEY = 'boulders_terms_consent';
+const TERMS_CONSENT_TIMESTAMP_STORAGE_KEY = 'boulders_terms_consent_timestamp';
+
+function rememberCreatedEmail(email) {
+  if (!email) return;
+  state.createdEmails.add(email);
+  try {
+    const storedEmails = JSON.parse(localStorage.getItem(CREATED_EMAILS_STORAGE_KEY) || '[]');
+    if (!storedEmails.includes(email)) {
+      storedEmails.push(email);
+      localStorage.setItem(CREATED_EMAILS_STORAGE_KEY, JSON.stringify(storedEmails));
+    }
+  } catch (e) {
+    console.warn('[Account] Could not store created email in localStorage:', e);
+  }
+}
+
 /**
  * Gets today's date in YYYY-MM-DD format using local time (not UTC).
  * This ensures we always send the user's local "today" date to the backend.
@@ -99,6 +155,27 @@ function getTodayLocalDateString() {
   const month = String(today.getMonth() + 1).padStart(2, '0');
   const day = String(today.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+// 15-day-pass activation can be postponed at most this far (local calendar).
+const ACTIVATION_DATE_MAX_DAYS_AHEAD = 30;
+
+function getActivationDateMaxLocalDateString() {
+  const d = new Date();
+  d.setDate(d.getDate() + ACTIVATION_DATE_MAX_DAYS_AHEAD);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// Clamp a YYYY-MM-DD string into [today, today + max-ahead].
+function clampActivationDateString(value) {
+  const todayStr = getTodayLocalDateString();
+  const maxStr = getActivationDateMaxLocalDateString();
+  if (!value || value < todayStr) return todayStr;
+  if (value > maxStr) return maxStr;
+  return value;
 }
 
 /** BRP API3 CurrencyOut.amount is always in minor units (øre). */
@@ -155,6 +232,21 @@ function capCouponDiscountKr(discountAmount, subtotal) {
     return subtotal;
   }
   return discountAmount;
+}
+
+/** The code the user typed in the discount field wins over a previously stored code. */
+function resolveDiscountCodeToApply() {
+  const typed = DOM.discountInput && DOM.discountInput.value.trim();
+  return typed ? typed.toUpperCase() : state.discountCode;
+}
+
+/** Coupon amount in kr from an order/apply response, with the flat discountAmount field as fallback. */
+function deriveCouponDiscountKr(source, subtotal) {
+  let amount = calculateOrderCouponDiscountKr(source, subtotal);
+  if (amount <= 0 && source?.discountAmount != null) {
+    amount = extractCurrencyOutKr(source.discountAmount);
+  }
+  return amount;
 }
 
 /** Original / discount / pay-now breakdown for payment overview when a coupon is applied. */
@@ -296,10 +388,26 @@ function updatePunchCardPaymentOverview() {
   applyPaymentOverviewDiscountRows(payNowBreakdown);
 
   if (DOM.payNow) {
-    DOM.payNow.textContent = formatCurrencyHalfKrone(payNowAmount);
+    // The Black Week cart prints its total the way the picker prints prices.
+    DOM.payNow.textContent = isBlackWeekCart()
+      ? formatBlackWeekKr(payNowAmount)
+      : formatCurrencyHalfKrone(payNowAmount);
+    // Hide the 15-day pass strikethrough row if the user switched to a punch card.
+    const payNowWas = document.querySelector('.payment-paynow-was');
+    if (payNowWas) payNowWas.style.display = 'none';
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
+    const paynowLabelStack = payNowRow?.querySelector('.paynow-label-stack');
+    if (paynowLabelStack) {
+      const paynowLabel = paynowLabelStack.querySelector('.payment-label');
+      if (paynowLabel) payNowRow.insertBefore(paynowLabel, paynowLabelStack);
+      paynowLabelStack.remove();
+    }
+    payNowRow?.classList.remove('paynow-oneoff');
     const periodElement = payNowRow?.querySelector('.payment-label-period');
     if (periodElement) periodElement.textContent = '';
+    // Punch-card cart has no activation window: hide the 15-day pass date row.
+    const activationRow = document.querySelector('.cart-activation-period');
+    if (activationRow) activationRow.style.display = 'none';
   }
 
   const payNowIncludesEl = document.querySelector('[data-summary-field="pay-now-includes"]');
@@ -559,12 +667,41 @@ const LANDING_ROUTE_CONFIG = Object.freeze({
     componentName: 'LandingFirstClimb',
     labelKey: 'firstclimb',
     mode: 'single',
+    autoSelect: true,
+    guard: Object.freeze({
+      // Canonical blocking label is `Første Gang` (BRP admin); legacy
+      // `firstclimb` kept defensively. Matched NFC-normalized + lowercased.
+      blockingLabels: Object.freeze(['første gang', 'firstclimb']),
+      i18nPrefix: 'firstclimb.existingCustomer',
+    }),
+  }),
+  '/15dage': Object.freeze({
+    componentName: 'Landing15DayPass',
+    labelKey: '15_day_259',
+    mode: 'single',
+    autoSelect: true,
+    guard: Object.freeze({
+      // One per customer: any product carrying this BRP label consumes
+      // the allowance (today: subscription product 859 only).
+      blockingLabels: Object.freeze(['15_day_259']),
+      i18nPrefix: 'landing15day.existingCustomer',
+      // One-click fallback when blocked: offer the standard-price pass
+      // (same catalog, carries this label, does not carry a blocking label).
+      fallbackProduct: Object.freeze({ requireLabel: '15 day pass' }),
+    }),
+  }),
+  '/black-week': Object.freeze({
+    componentName: 'LandingBlackWeek',
+    labelKey: 'blackweek',
+    mode: 'multi',
   }),
 });
 const NON_INDEXABLE_PATHS = Object.freeze(new Set([
   '/freetrial',
   '/membership-offer',
   '/99kr',
+  '/15dage',
+  '/black-week',
   '/fitness',
   '/single-gym',
   '/singlegym',
@@ -573,6 +710,353 @@ const NON_INDEXABLE_PATHS = Object.freeze(new Set([
   '/reset-password',
   '/resetpassword',
 ]));
+
+// Black Week 2026 (Europe/Copenhagen). Nov is CET (UTC+1) after DST ends.
+// Which section a value card belongs to is decided only by these labels.
+// BRP currently uses the singular punch label; the plural form is accepted too.
+const BLACK_WEEK_PUNCH_LABELS = Object.freeze(['blackweekpunchcard', 'blackweekpunchcards']);
+const BLACK_WEEK_COFFEE_LABELS = Object.freeze(['blackweekcoffee']);
+// Known punch numbers only pick the age-band copy (Voksen / Ung / Junior).
+// The quantity control slides its number with one CSS rule per quantity, up to
+// 5 (.bw-q-digits in styles.css). A cap above 5 needs more rules there.
+const BLACK_WEEK_PUNCH_CAP = 3;
+const BLACK_WEEK_COFFEE_CAP = 5;
+const BLACK_WEEK_START_MS = Date.parse('2026-11-22T23:00:00.000Z'); // Mon 23 Nov 00:00 CET
+const BLACK_WEEK_END_MS = Date.parse('2026-11-30T22:59:59.999Z'); // Mon 30 Nov 23:59:59.999 CET (extended one day)
+
+function getBlackWeekForceOverride() {
+  try {
+    const value = new URLSearchParams(window.location.search).get('forceBlackWeek');
+    // Persist for this browser tab so / ↔ /black-week testing doesn’t drop the flag.
+    if (value === '1') {
+      sessionStorage.setItem('boulders_force_black_week', '1');
+      return true;
+    }
+    if (value === '0') {
+      sessionStorage.setItem('boulders_force_black_week', '0');
+      return false;
+    }
+    const stored = sessionStorage.getItem('boulders_force_black_week');
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch (_) {
+    // ignore
+  }
+  return null;
+}
+
+function isBlackWeekWindowOpen(now = new Date()) {
+  const force = getBlackWeekForceOverride();
+  if (force !== null) return force;
+  const ms = now instanceof Date ? now.getTime() : Date.now();
+  return ms >= BLACK_WEEK_START_MS && ms <= BLACK_WEEK_END_MS;
+}
+
+function isBlackWeekRoute(pathname = window.location.pathname) {
+  return normalizePathname(pathname) === '/black-week';
+}
+
+function getProductNumericId(productOrId) {
+  if (productOrId == null) return null;
+  if (typeof productOrId === 'object') {
+    const raw = productOrId.id ?? productOrId.productId;
+    return getProductNumericId(raw);
+  }
+  const n = typeof productOrId === 'string' ? parseInt(productOrId, 10) : Number(productOrId);
+  return Number.isFinite(n) ? n : null;
+}
+
+function getProductNumberKey(product) {
+  if (!product || typeof product !== 'object') return '';
+  return String(product.productNumber ?? '').trim();
+}
+
+function findBlackWeekCatalogProductById(productOrId) {
+  const id = getProductNumericId(productOrId);
+  if (id == null) return null;
+  const pools = [
+    ...(state.blackWeekProducts || []),
+    ...(state.allRawProducts || []),
+  ];
+  return pools.find((p) => getProductNumericId(p) === id) || null;
+}
+
+function productHasAnyLabel(product, labels) {
+  return labels.some((label) => productHasLabel(product, label));
+}
+
+function isBlackWeekCoffeeProduct(product) {
+  return Boolean(product && typeof product === 'object' && productHasAnyLabel(product, BLACK_WEEK_COFFEE_LABELS));
+}
+
+function isBlackWeekPunchProduct(product) {
+  if (!product || typeof product !== 'object') return false;
+  if (isBlackWeekCoffeeProduct(product)) return false;
+  return productHasAnyLabel(product, BLACK_WEEK_PUNCH_LABELS);
+}
+
+function isBlackWeekProduct(product) {
+  return isBlackWeekCoffeeProduct(product) || isBlackWeekPunchProduct(product);
+}
+
+function getBlackWeekCoffeeProducts(products = state.blackWeekProducts) {
+  return (products || []).filter((p) => isBlackWeekCoffeeProduct(p));
+}
+
+function getBlackWeekCoffeeProduct() {
+  const coffees = getBlackWeekCoffeeProducts();
+  const selected = coffees.find((p) => String(getProductNumericId(p)) === String(state.blackWeekCoffeeProductId));
+  return selected || coffees[0] || null;
+}
+
+function getAllValueCardProducts() {
+  return [
+    ...(state.valueCards || []),
+    ...(state.campaignValueCards || []),
+    ...(state.blackWeekProducts || []),
+  ];
+}
+
+function getBlackWeekRemainingCaps() {
+  const ownedPunch = Number(state.blackWeekOwnedPunchCount) || 0;
+  const ownedCoffee = Number(state.blackWeekOwnedCoffeeCount) || 0;
+  return {
+    punch: Math.max(0, BLACK_WEEK_PUNCH_CAP - ownedPunch),
+    coffee: Math.max(0, BLACK_WEEK_COFFEE_CAP - ownedCoffee),
+  };
+}
+
+function blackWeekQtyMap(kind) {
+  const key = kind === 'coffee' ? 'blackWeekCoffeeQtys' : 'blackWeekPunchQtys';
+  const current = state[key];
+  if (!current || typeof current !== 'object' || Array.isArray(current)) state[key] = {};
+  return state[key];
+}
+
+function blackWeekQtyOf(kind, productId) {
+  const id = getProductNumericId(productId);
+  if (id == null) return 0;
+  return Math.max(0, Number(blackWeekQtyMap(kind)[String(id)]) || 0);
+}
+
+function blackWeekQtyTotal(kind) {
+  return Object.values(blackWeekQtyMap(kind)).reduce((sum, qty) => sum + (Number(qty) || 0), 0);
+}
+
+function setBlackWeekQty(kind, productId, qty) {
+  const id = getProductNumericId(productId);
+  if (id == null) return;
+  const map = blackWeekQtyMap(kind);
+  const next = Math.max(0, Math.floor(Number(qty) || 0));
+  if (next <= 0) delete map[String(id)];
+  else map[String(id)] = next;
+}
+
+function clearBlackWeekQty(kind) {
+  const key = kind === 'coffee' ? 'blackWeekCoffeeQtys' : 'blackWeekPunchQtys';
+  state[key] = {};
+  if (kind === 'coffee') {
+    state.blackWeekCoffeeProductId = null;
+    state.blackWeekCoffeeQty = 0;
+  } else {
+    state.blackWeekPunchProductId = null;
+    state.blackWeekPunchQty = 0;
+  }
+}
+
+function pruneBlackWeekQty(kind, products) {
+  const live = new Set((products || []).map((product) => String(getProductNumericId(product))));
+  const map = blackWeekQtyMap(kind);
+  Object.keys(map).forEach((key) => {
+    if (!live.has(key)) delete map[key];
+  });
+}
+
+function clampBlackWeekQty(kind, cap, products) {
+  pruneBlackWeekQty(kind, products);
+  const map = blackWeekQtyMap(kind);
+  const ordered = (products || [])
+    .map((product) => String(getProductNumericId(product)))
+    .filter((id) => map[id]);
+  let total = ordered.reduce((sum, id) => sum + (Number(map[id]) || 0), 0);
+  for (let i = ordered.length - 1; i >= 0 && total > cap; i -= 1) {
+    const id = ordered[i];
+    const qty = Number(map[id]) || 0;
+    const cut = Math.min(qty, total - cap);
+    const next = qty - cut;
+    if (next <= 0) delete map[id];
+    else map[id] = next;
+    total -= cut;
+  }
+}
+
+function classifyOwnedBlackWeekProduct(productOrId) {
+  let product = productOrId && typeof productOrId === 'object' ? productOrId : null;
+  if (!product) {
+    product = findBlackWeekCatalogProductById(productOrId);
+  } else if (!isBlackWeekProduct(product)) {
+    product = findBlackWeekCatalogProductById(product) || product;
+  }
+  if (!product) return null;
+  if (isBlackWeekCoffeeProduct(product)) return 'coffee';
+  if (isBlackWeekPunchProduct(product)) return 'punch';
+  return null;
+}
+
+function countOwnedBlackWeekCards(valueCards) {
+  let punch = 0;
+  let coffee = 0;
+  if (!Array.isArray(valueCards)) return { punch, coffee };
+  valueCards.forEach((vc) => {
+    const product = vc?.valueCardProduct || vc?.validCardProduct || vc?.product || vc;
+    const kind = classifyOwnedBlackWeekProduct(product)
+      || classifyOwnedBlackWeekProduct(vc?.valueCardProductId ?? vc?.productId);
+    if (kind === 'punch') punch += 1;
+    else if (kind === 'coffee') coffee += 1;
+  });
+  return { punch, coffee };
+}
+
+function applyBlackWeekSelectionToCartState() {
+  // Projecting the Black Week maps rewrites shared cart state. Callers run on
+  // "campaign window open" (login, product reloads) regardless of route, so
+  // with no Black Week cart and no Black Week surface there is nothing to
+  // project — and proceeding would wipe a regular-flow cart mid-checkout.
+  const hasBlackWeekCart = blackWeekQtyTotal('punch') + blackWeekQtyTotal('coffee') > 0;
+  const onBlackWeekSurface =
+    isBlackWeekRoute() || document.body.classList.contains('blackweek-flow');
+  if (!hasBlackWeekCart && !onBlackWeekSurface) return;
+
+  const caps = getBlackWeekRemainingCaps();
+  const products = state.blackWeekProducts || [];
+  const punches = products.filter((product) => isBlackWeekPunchProduct(product));
+  const coffees = getBlackWeekCoffeeProducts(products);
+  clampBlackWeekQty('punch', caps.punch, punches);
+  clampBlackWeekQty('coffee', caps.coffee, coffees);
+
+  // Drop only this campaign's lines; a regular-flow punch card picked on the
+  // main catalog shares this map and must survive the rebuild.
+  const blackWeekLineKeys = new Set(
+    [...punches, ...coffees].map((product) => `punch-${getProductNumericId(product)}`)
+  );
+  [...state.valueCardQuantities.keys()].forEach((key) => {
+    if (blackWeekLineKeys.has(key)) state.valueCardQuantities.delete(key);
+  });
+  let primaryPunch = null;
+  punches.forEach((product) => {
+    const id = getProductNumericId(product);
+    const qty = blackWeekQtyOf('punch', id);
+    if (id != null && qty > 0) {
+      state.valueCardQuantities.set(`punch-${id}`, qty);
+      if (primaryPunch == null) primaryPunch = id;
+    }
+  });
+  let primaryCoffee = null;
+  coffees.forEach((product) => {
+    const id = getProductNumericId(product);
+    const qty = blackWeekQtyOf('coffee', id);
+    if (id != null && qty > 0) {
+      state.valueCardQuantities.set(`punch-${id}`, qty);
+      if (primaryCoffee == null) primaryCoffee = id;
+    }
+  });
+
+  state.blackWeekPunchProductId = primaryPunch;
+  state.blackWeekPunchQty = blackWeekQtyTotal('punch');
+  state.blackWeekCoffeeProductId = primaryCoffee;
+  state.blackWeekCoffeeQty = blackWeekQtyTotal('coffee');
+
+  if (primaryPunch != null) {
+    state.selectedProductType = 'punch-card';
+    state.selectedProductId = primaryPunch;
+    state.membershipPlanId = `punch-${primaryPunch}`;
+  } else if (primaryCoffee != null) {
+    state.selectedProductType = 'punch-card';
+    state.selectedProductId = primaryCoffee;
+    state.membershipPlanId = `punch-${primaryCoffee}`;
+  } else if (state.selectedProductType === 'punch-card') {
+    state.selectedProductId = null;
+    state.membershipPlanId = null;
+    state.selectedProductType = null;
+  }
+}
+
+// After a failed payment the cart the buyer tried to pay for is read back from
+// the order stored in the session (showPaymentFailedMessage, its retry button,
+// and showStep for the checkout step). On the Black Week checkout the cards are
+// counted in the quantity maps: the picker, the cart's quantity controls and
+// every later render go by the maps, and a cart the maps do not know is cleared
+// at the next render. So the restore passes its value card lines to this
+// function, which puts them in the maps and draws the picker and the cart from
+// them. Until the Black Week products are loaded the lines wait in
+// state.blackWeekRestoredCart, and the picker takes them at its next render
+// (ensureBlackWeekDefaultSelection).
+function adoptRestoredBlackWeekCart(valueCardLines) {
+  const isBlackWeekRoute = state.landingRouteConfig?.componentName === 'LandingBlackWeek';
+  state.blackWeekRestoredCart = isBlackWeekRoute ? valueCardLines : null;
+  if (takeRestoredBlackWeekCart()) syncBlackWeekQuantityUI();
+}
+
+// Writes the waiting lines of a restored cart into the Black Week quantity maps.
+// It takes the Black Week products to tell a punch card from a coffee card.
+// True when the maps now hold the restored cart.
+function takeRestoredBlackWeekCart() {
+  const lines = state.blackWeekRestoredCart;
+  const products = state.blackWeekProducts || [];
+  if (!Array.isArray(lines) || !lines.length || !products.length) return false;
+  state.blackWeekRestoredCart = null;
+
+  const cards = lines.map((line) => {
+    const id = getProductNumericId(line.productId ?? line.id);
+    return {
+      product: products.find((product) => getProductNumericId(product) === id),
+      quantity: Number(line.quantity) || 1,
+    };
+  });
+  // A cart with anything else in it stays the way it was restored.
+  if (cards.some((card) => !isBlackWeekProduct(card.product))) return false;
+
+  clearBlackWeekQty('punch');
+  clearBlackWeekQty('coffee');
+  cards.forEach(({ product, quantity }) => {
+    setBlackWeekQty(isBlackWeekCoffeeProduct(product) ? 'coffee' : 'punch', product, quantity);
+  });
+  // These lines are the cart until the next cart update builds it from the maps.
+  // That update reports new lines to tracking as added to the cart, and a
+  // restored cart has none.
+  if (!state.cartItems?.length) state.cartItems = lines;
+  return true;
+}
+
+async function refreshBlackWeekOwnedCaps(customerId = state.customerId) {
+  if (!customerId || !isUserAuthenticated()) {
+    state.blackWeekOwnedPunchCount = 0;
+    state.blackWeekOwnedCoffeeCount = 0;
+    return getBlackWeekRemainingCaps();
+  }
+  try {
+    const data = await _landingGuardAuthFetch(`/api/ver3/customers/${customerId}/valuecards`);
+    const list = Array.isArray(data) ? data : (data?.data || data?.items || []);
+    const counts = countOwnedBlackWeekCards(list);
+    state.blackWeekOwnedPunchCount = counts.punch;
+    state.blackWeekOwnedCoffeeCount = counts.coffee;
+  } catch (error) {
+    console.warn('[Black Week] Could not load owned value cards for caps:', error);
+    // Fall back to whatever is already on the authenticated profile
+    const profileCards = [
+      ...(state.authenticatedCustomer?.valueCards || []),
+      ...(state.authenticatedCustomer?.valuecards || []),
+      ...(state.authenticatedCustomer?.validCards || []),
+    ];
+    if (profileCards.length > 0) {
+      const counts = countOwnedBlackWeekCards(profileCards);
+      state.blackWeekOwnedPunchCount = counts.punch;
+      state.blackWeekOwnedCoffeeCount = counts.coffee;
+    }
+  }
+  applyBlackWeekSelectionToCartState();
+  return getBlackWeekRemainingCaps();
+}
 
 // Fitness, Single Gym, and Student & Youth Single Gym exist only at Boulders Aalborg (BRP business unit 13).
 const AALBORG_BUSINESS_UNIT_ID = '13';
@@ -663,9 +1147,77 @@ function resolveLandingRouteConfig(pathname = window.location.pathname) {
   return LANDING_ROUTE_CONFIG[normalizedPath] || null;
 }
 
+function getActiveLandingRouteConfig() {
+  return (typeof state !== 'undefined' && state?.landingRouteConfig) || resolveLandingRouteConfig();
+}
+
+function getActiveLandingGuard() {
+  return getActiveLandingRouteConfig()?.guard || null;
+}
+
+// Resolve the standard-price product offered when the landing guard blocks:
+// first catalog product that carries guard.fallbackProduct.requireLabel, does
+// NOT carry a blocking label, and has a positive price (excludes the free pass).
+function resolveGuardFallbackProduct() {
+  const cfg = getActiveLandingGuard()?.fallbackProduct;
+  if (!cfg) return null;
+  const pools = [
+    ...(state.dayPassSubscriptions || []),
+    ...(state.subscriptions || []),
+    ...(state.allRawProducts || []),
+  ];
+  const seen = new Set();
+  for (const product of pools) {
+    const id = product?.id != null ? String(product.id) : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (!productHasLabel(product, cfg.requireLabel)) continue;
+    if (productHasActiveBlockingLabel(product)) continue;
+    if (getProductPriceCents(product) <= 0) continue;
+    return product;
+  }
+  return null;
+}
+
+function applyGuardFallbackProduct(product) {
+  state.landingGuardFallback = { requested: true, productId: product.id };
+  const previousProductId = state.selectedProductId;
+  state.membershipPlanId = `15daypass-${product.id}`;
+  state.selectedProductId = product.id;
+  state.selectedProductType = 'membership';
+  if (previousProductId && String(previousProductId) !== String(product.id)) {
+    try { resetOrderStateForProductChange('landing-guard-swap'); } catch (_) {}
+  }
+  trackSelectItemEvent({
+    product,
+    productId: product.id,
+    category: '15daypass',
+    type: 'membership',
+  });
+  try {
+    const card = document.querySelector(`.plan-card[data-plan="15daypass-${product.id}"]`);
+    if (card) {
+      card.closest('.category-item')?.querySelectorAll('.plan-card').forEach((other) => {
+        other.classList.toggle('selected', other === card);
+      });
+    }
+  } catch (_) {}
+  try { updateCartSummary(); } catch (_) {}
+  try { updatePaymentOverview(); } catch (_) {}
+}
+
+// True when the active landing route declares a one-per-customer guard.
+function isGuardedLandingRoute() {
+  return Boolean(getActiveLandingGuard());
+}
+
+// True when the active landing route skips the product step (gym → cart).
+function isAutoSelectLandingRoute() {
+  return Boolean(getActiveLandingRouteConfig()?.autoSelect);
+}
+
 function isFirstClimbRoute() {
-  const active = (typeof state !== 'undefined' && state?.landingRouteConfig) || resolveLandingRouteConfig();
-  return active?.componentName === 'LandingFirstClimb';
+  return getActiveLandingRouteConfig()?.componentName === 'LandingFirstClimb';
 }
 
 const FIRST_SESSION_VIDEO_ID = 'W-4skXhGWM0';
@@ -750,33 +1302,32 @@ function trackTikTokAttributedPurchase(transactionId, purchaseItems = [], purcha
   }
 }
 
-// firstclimb is a one-per-customer offer. Every user — new or existing — can
-// buy it exactly once. A customer is disqualified if they have ever held a
-// product carrying the dedicated `Første Gang` label (the canonical blocking
-// signal, assigned in BRP admin to this product and any future products that
-// should consume the same allowance). The legacy `firstclimb` label is kept
-// in the list defensively in case it lingers on historical product records.
+// One-per-customer landing guard. A customer is disqualified if they have
+// ever held a product carrying one of the active route's blocking labels
+// (guard.blockingLabels in LANDING_ROUTE_CONFIG, assigned in BRP admin).
 // Stored lowercase + whitespace-collapsed; matched with the same normalization.
-const FIRSTCLIMB_BLOCKING_LABELS = Object.freeze([
-  'første gang',
-  'firstclimb',
-]);
-
-function normalizeFirstclimbLabelName(value) {
+function normalizeGuardLabelName(value) {
   // NFC-normalize so single-codepoint "ø" (U+00F8) and decomposed
   // "o + combining stroke" (U+006F U+0338) compare equal — BRP sometimes
   // returns the decomposed form.
   return String(value || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function productHasFirstclimbBlockingLabel(product) {
+function getActiveBlockingLabels() {
+  const labels = getActiveLandingGuard()?.blockingLabels || [];
+  return labels.map(normalizeGuardLabelName);
+}
+
+function productHasActiveBlockingLabel(product) {
+  const blockingLabels = getActiveBlockingLabels();
+  if (blockingLabels.length === 0) return false;
   const labels = Array.isArray(product?.productLabels) ? product.productLabels : [];
   const matched = labels.find((label) => {
-    const name = normalizeFirstclimbLabelName(label?.name);
-    return FIRSTCLIMB_BLOCKING_LABELS.includes(name);
+    const name = normalizeGuardLabelName(label?.name);
+    return blockingLabels.includes(name);
   });
   if (matched) {
-    console.log('[firstclimb] product label matched blocking list:', {
+    console.log('[landing guard] product label matched blocking list:', {
       productId: product?.id,
       productName: product?.name,
       matchedLabel: matched?.name,
@@ -785,21 +1336,23 @@ function productHasFirstclimbBlockingLabel(product) {
   } else if (labels.length > 0) {
     // Help diagnose mismatches when a product *does* carry labels but none
     // are recognised — e.g. encoding drift, unexpected spelling, etc.
-    console.log('[firstclimb] product carries labels but none are blocking:', {
+    console.log('[landing guard] product carries labels but none are blocking:', {
       productId: product?.id,
       productName: product?.name,
-      labels: labels.map((l) => ({ name: l?.name, normalized: normalizeFirstclimbLabelName(l?.name) })),
-      blockingList: FIRSTCLIMB_BLOCKING_LABELS,
+      labels: labels.map((l) => ({ name: l?.name, normalized: normalizeGuardLabelName(l?.name) })),
+      blockingList: blockingLabels,
     });
   }
   return Boolean(matched);
 }
 
-async function _firstclimbAuthFetch(path) {
+async function _landingGuardAuthFetch(path) {
   const token = (typeof window.getAccessToken === 'function') ? window.getAccessToken() : null;
   if (!token) throw new Error('No access token for customer history fetch');
+  // authAPI.baseUrl is '' on localhost (same-origin Vite proxy) — `|| null`
+  // would turn that into a literal "null/" URL prefix and 404 every source.
   const url = buildApiUrl({
-    baseUrl: authAPI?.baseUrl || null,
+    baseUrl: authAPI?.baseUrl ?? '',
     useProxy: authAPI?.useProxy ?? false,
     path,
   });
@@ -847,12 +1400,12 @@ function customerProfileHasValueCardHistory(customer) {
     .some((list) => Array.isArray(list));
 }
 
-function getFirstclimbCatalogProductId() {
+function getLandingCatalogProductId() {
   const product = (state.landingMatchedProducts || [])[0];
   return product?.id != null ? String(product.id) : null;
 }
 
-function collectFirstclimbProductIdsFromCustomerProfile(customer) {
+function collectGuardProductIdsFromCustomerProfile(customer) {
   const ids = new Set();
   if (!customer) return ids;
   const addRef = (ref) => {
@@ -870,7 +1423,7 @@ function collectFirstclimbProductIdsFromCustomerProfile(customer) {
   return ids;
 }
 
-function customerProfileHasFirstclimbBlockingLabel(customer) {
+function customerProfileHasBlockingLabel(customer) {
   if (!customer) return false;
   const products = [];
   (Array.isArray(customer.subscriptions) ? customer.subscriptions : []).forEach((sub) => {
@@ -885,18 +1438,18 @@ function customerProfileHasFirstclimbBlockingLabel(customer) {
         if (product) products.push(product);
       });
     });
-  return products.some((product) => productHasFirstclimbBlockingLabel(product));
+  return products.some((product) => productHasActiveBlockingLabel(product));
 }
 
-let firstclimbGuardCustomerRefreshPromise = null;
+let landingGuardCustomerRefreshPromise = null;
 
-async function refreshAuthenticatedCustomerForFirstclimbGuard() {
+async function refreshAuthenticatedCustomerForLandingGuard() {
   if (!isUserAuthenticated()) return;
-  if (firstclimbGuardCustomerRefreshPromise) {
-    await firstclimbGuardCustomerRefreshPromise;
+  if (landingGuardCustomerRefreshPromise) {
+    await landingGuardCustomerRefreshPromise;
     return;
   }
-  firstclimbGuardCustomerRefreshPromise = (async () => {
+  landingGuardCustomerRefreshPromise = (async () => {
     const metadata = getTokenMetadata();
     const resolvedCustomerId = state.customerId || metadata?.username || metadata?.userName;
     if (!resolvedCustomerId) return;
@@ -905,19 +1458,19 @@ async function refreshAuthenticatedCustomerForFirstclimbGuard() {
       state.customerId = String(resolvedCustomerId);
       state.authenticatedCustomer = customerData;
     } catch (error) {
-      console.warn('[firstclimb] Could not refresh customer profile before eligibility check:', error);
+      console.warn('[landing guard] Could not refresh customer profile before eligibility check:', error);
     }
   })();
   try {
-    await firstclimbGuardCustomerRefreshPromise;
+    await landingGuardCustomerRefreshPromise;
   } finally {
-    firstclimbGuardCustomerRefreshPromise = null;
+    landingGuardCustomerRefreshPromise = null;
   }
 }
 
 // Pull product IDs the customer currently holds or has ever held. Errors on
 // individual endpoints are swallowed; callers block only on positive evidence.
-async function collectFirstclimbCustomerProductIds(customerId) {
+async function collectLandingGuardCustomerProductIds(customerId) {
   if (!customerId) return { ids: new Set(), errors: ['no customer id'], sourcesOk: 0, purchaseHistoryVerified: false, inlineBlocking: false };
   const ids = new Set();
   const errors = [];
@@ -927,18 +1480,20 @@ async function collectFirstclimbCustomerProductIds(customerId) {
 
   const customer = state.authenticatedCustomer;
   if (customer && customerProfileExposesPurchaseHistory(customer)) {
-    collectFirstclimbProductIdsFromCustomerProfile(customer).forEach((id) => ids.add(id));
+    collectGuardProductIdsFromCustomerProfile(customer).forEach((id) => ids.add(id));
     sourcesOk += 1;
   }
 
   const safeFetch = async (path) => {
-    try { return await _firstclimbAuthFetch(path); }
+    try { return await _landingGuardAuthFetch(path); }
     catch (e) { errors.push(`${path}: ${e?.message || e}`); return null; }
   };
   const [subs, valueCards, receipts] = await Promise.all([
     safeFetch(`/api/ver3/customers/${customerId}/subscriptions?includeInactive=true`),
     safeFetch(`/api/ver3/customers/${customerId}/valuecards`),
-    safeFetch(`/api/ver3/customers/${customerId}/receipts`),
+    // Default period is only the last 365 days — pin the start so older
+    // firstclimb purchases still count as blocking history.
+    safeFetch(`/api/ver3/customers/${customerId}/receipts?period.start=2023-01-01`),
   ]);
   const addRef = (ref) => {
     const id = ref?.id ?? ref?.productId ?? ref?.product?.id;
@@ -953,7 +1508,7 @@ async function collectFirstclimbCustomerProductIds(customerId) {
     sourcesOk += 1;
     for (const vc of valueCards) {
       const product = vc?.valueCardProduct || vc?.validCardProduct || vc?.product;
-      if (product && productHasFirstclimbBlockingLabel(product)) {
+      if (product && productHasActiveBlockingLabel(product)) {
         return {
           ids,
           errors,
@@ -972,11 +1527,30 @@ async function collectFirstclimbCustomerProductIds(customerId) {
     receipts.forEach((r) => {
       (r?.receiptItems || r?.items || []).forEach((item) => addRef(item?.product || item));
     });
+    // The list endpoint returns ReceiptOutRef (id/number/created/amount) with
+    // no item lines, so a redeemed value card that has dropped out of
+    // /valuecards is invisible without fetching each receipt in full.
+    const detailLimit = 20;
+    const refsNeedingDetail = receipts
+      .filter((r) => r?.id != null
+        && !(Array.isArray(r?.receiptItems) && r.receiptItems.length)
+        && !(Array.isArray(r?.items) && r.items.length))
+      .sort((a, b) => new Date(b?.created || 0) - new Date(a?.created || 0))
+      .slice(0, detailLimit);
+    if (receipts.length > detailLimit) {
+      console.log(`[landing guard] receipt detail fetch capped at ${detailLimit} of ${receipts.length} receipts (newest first)`);
+    }
+    const receiptDetails = await Promise.all(
+      refsNeedingDetail.map((r) => safeFetch(`/api/ver3/customers/${customerId}/receipts/${r.id}`))
+    );
+    receiptDetails.forEach((detail) => {
+      (detail?.items || detail?.receiptItems || []).forEach((item) => addRef(item?.product || item));
+    });
   }
   const purchaseHistoryVerified = valueCardsOk
     || receiptsOk
     || customerProfileHasValueCardHistory(customer);
-  console.log('[firstclimb] customer history product IDs collected:', {
+  console.log('[landing guard] customer history product IDs collected:', {
     customerId,
     ids: Array.from(ids),
     counts: {
@@ -996,7 +1570,7 @@ async function collectFirstclimbCustomerProductIds(customerId) {
 }
 
 // Resolve a product by id from the already-loaded catalog if possible, else fetch.
-async function resolveProductForFirstclimbCheck(productId) {
+async function resolveProductForLandingGuardCheck(productId) {
   const id = String(productId);
   const fromCatalog = (state.allRawProducts || []).find((p) => String(p?.id) === id);
   if (fromCatalog) return fromCatalog;
@@ -1009,15 +1583,15 @@ async function resolveProductForFirstclimbCheck(productId) {
   return null;
 }
 
-async function customerHasFirstclimbBlockingHistory(customerId) {
-  if (customerProfileHasFirstclimbBlockingLabel(state.authenticatedCustomer)) {
+async function customerHasLandingBlockingHistory(customerId) {
+  if (customerProfileHasBlockingLabel(state.authenticatedCustomer)) {
     return true;
   }
-  const { ids, errors, inlineBlocking } = await collectFirstclimbCustomerProductIds(customerId);
+  const { ids, errors, inlineBlocking } = await collectLandingGuardCustomerProductIds(customerId);
   if (inlineBlocking) return true;
-  if (errors.length) console.warn('[firstclimb] history fetch had partial errors:', errors);
+  if (errors.length) console.warn('[landing guard] history fetch had partial errors:', errors);
 
-  const catalogProductId = getFirstclimbCatalogProductId();
+  const catalogProductId = getLandingCatalogProductId();
   if (catalogProductId && ids.has(catalogProductId)) {
     return true;
   }
@@ -1026,12 +1600,23 @@ async function customerHasFirstclimbBlockingHistory(customerId) {
     return false;
   }
 
-  for (const id of ids) {
-    if (catalogProductId && id === catalogProductId) return true;
-    let product = null;
-    try { product = await resolveProductForFirstclimbCheck(id); } catch (_) {}
-    if (product && productHasFirstclimbBlockingLabel(product)) {
-      console.log('[firstclimb] blocking product detected in customer history:', { id, name: product?.name });
+  // Receipts can contribute many unrelated article ids (coffee, rental, …).
+  // Resolve them in parallel and bounded so the guard stays fast at checkout;
+  // anything past the cap is skipped (fail-open, same as other gaps).
+  const resolveLimit = 25;
+  const idsToResolve = Array.from(ids).slice(0, resolveLimit);
+  if (ids.size > resolveLimit) {
+    console.log(`[landing guard] product resolution capped at ${resolveLimit} of ${ids.size} ids`);
+  }
+  const resolved = await Promise.all(idsToResolve.map(async (id) => {
+    if (catalogProductId && id === catalogProductId) return { id, catalogMatch: true };
+    try { return { id, product: await resolveProductForLandingGuardCheck(id) }; }
+    catch (_) { return { id, product: null }; }
+  }));
+  for (const { id, catalogMatch, product } of resolved) {
+    if (catalogMatch) return true;
+    if (product && productHasActiveBlockingLabel(product)) {
+      console.log('[landing guard] blocking product detected in customer history:', { id, name: product?.name });
       return true;
     }
   }
@@ -1040,8 +1625,15 @@ async function customerHasFirstclimbBlockingHistory(customerId) {
 
 // Central firstclimb guard — returns { blocked, skipped? }. Blocks only on
 // positive evidence of a prior firstclimb purchase; API/profile gaps allow through.
-async function runFirstclimbGuard(source) {
-  if (!isFirstClimbRoute()) return { blocked: false };
+async function runLandingGuard(source) {
+  if (!isGuardedLandingRoute()) return { blocked: false };
+
+  // The user swapped to the standard-price fallback: the guarded offer is no
+  // longer what's being bought, so the guard does not apply to this cart.
+  if (state.landingGuardFallback?.productId != null
+      && String(state.selectedProductId) === String(state.landingGuardFallback.productId)) {
+    return { blocked: false };
+  }
 
   let customerIdForCheck = state.customerId
     || getTokenMetadata()?.username
@@ -1058,13 +1650,13 @@ async function runFirstclimbGuard(source) {
     return { blocked: false, skipped: true };
   }
 
-  await refreshAuthenticatedCustomerForFirstclimbGuard();
+  await refreshAuthenticatedCustomerForLandingGuard();
 
   let hasBlockingHistory = false;
   try {
-    hasBlockingHistory = await customerHasFirstclimbBlockingHistory(customerIdForCheck);
+    hasBlockingHistory = await customerHasLandingBlockingHistory(customerIdForCheck);
   } catch (historyErr) {
-    console.warn(`[firstclimb] history check failed (${source}); allowing flow:`, historyErr);
+    console.warn(`[landing guard] history check failed (${source}); allowing flow:`, historyErr);
     hasBlockingHistory = false;
   }
 
@@ -1074,25 +1666,29 @@ async function runFirstclimbGuard(source) {
     || state.authenticatedCustomer?.email
     || getTokenMetadata()?.email
     || '';
-  try { window.clearTokens && window.clearTokens(); } catch (_) {}
-  state.customerId = null;
-  state.authenticatedCustomer = null;
-  state.authenticatedEmail = null;
-  try { refreshLoginUI(); } catch (_) {}
-  blockFirstClimbExistingCustomer({ email: blockedEmail, source });
+  // Routes with a fallback offer keep the session alive: the blocked customer
+  // is one click away from buying the standard-price product while logged in.
+  if (!getActiveLandingGuard()?.fallbackProduct) {
+    try { window.clearTokens && window.clearTokens(); } catch (_) {}
+    state.customerId = null;
+    state.authenticatedCustomer = null;
+    state.authenticatedEmail = null;
+    try { refreshLoginUI(); } catch (_) {}
+  }
+  blockLandingExistingCustomer({ email: blockedEmail, source });
   return { blocked: true };
 }
 
-async function awaitFirstclimbGuard() {
-  if (!isFirstClimbRoute() || !state.firstclimbGuardPromise) return { blocked: false };
-  return state.firstclimbGuardPromise;
+async function awaitLandingGuard() {
+  if (!isGuardedLandingRoute() || !state.landingGuardPromise) return { blocked: false };
+  return state.landingGuardPromise;
 }
 
-// firstclimb is a single-product flow. Once the gym is chosen we have everything
-// we need to skip the product-selection step and drop the user straight into the
-// form/checkout step with the value card already selected (quantity locked to 1).
-async function advanceFirstClimbFromGym() {
-  const guard = await awaitFirstclimbGuard();
+// Single-product landing flows (/99kr, /15dage). Once the gym is chosen we
+// have everything we need to skip the product-selection step and drop the
+// user straight into the form/checkout step with the product already selected.
+async function advanceSingleProductLandingFromGym() {
+  const guard = await awaitLandingGuard();
   if (guard.blocked) return;
 
   if (state.selectedBusinessUnit && !productsLoadPromise) {
@@ -1100,9 +1696,18 @@ async function advanceFirstClimbFromGym() {
   }
   try { await productsLoadPromise; } catch (_) {}
 
-  const product = (state.landingMatchedProducts || [])[0];
+  let product = (state.landingMatchedProducts || [])[0];
+  // Blocked-then-swapped before the catalog existed: pick the standard-price
+  // pass instead of the guarded campaign product.
+  if (state.landingGuardFallback?.requested) {
+    const fallback = resolveGuardFallbackProduct();
+    if (fallback) {
+      product = fallback;
+      state.landingGuardFallback = { requested: true, productId: fallback.id };
+    }
+  }
   if (!product) {
-    devWarn('[Landing Route] firstclimb auto-select aborted — no matched product');
+    devWarn('[Landing Route] single-product auto-select aborted — no matched product');
     state.currentStep = 2;
     showStep(2);
     updateStepIndicator();
@@ -1111,11 +1716,42 @@ async function advanceFirstClimbFromGym() {
     return;
   }
 
-  const planId = `punch-${product.id}`;
-  state.membershipPlanId = planId;
-  state.selectedProductId = product.id;
-  state.selectedProductType = 'punch-card';
-  state.valueCardQuantities.set(planId, 1);
+  // Same discriminator the catalog uses: subscriptions have priceWithInterval.
+  const isSubscription = product?.priceWithInterval?.price?.amount !== undefined;
+  if (isSubscription) {
+    // /15dage: mirror exactly what clicking the 15daypass plan card sets
+    // (handlePlanSelection: category '15daypass' → isMembership → 'membership').
+    const planId = `15daypass-${product.id}`;
+    state.membershipPlanId = planId;
+    state.selectedProductId = product.id;
+    state.selectedProductType = 'membership';
+    // select_item fires for the subscription flow only — /99kr tracking is
+    // intentionally unchanged (it never emitted select_item on auto-select).
+    trackSelectItemEvent({
+      product,
+      productId: product.id,
+      category: '15daypass',
+      type: 'membership',
+    });
+    // Mark the card selected like a real click would — the cart's change-date
+    // link and the checkout confirm gate both key off `.plan-card.selected`.
+    // Deliberately NO activation-date modal here: the date defaults to "today",
+    // is editable from the cart, and is confirmed at checkout if untouched.
+    try {
+      const card = document.querySelector(`.plan-card[data-plan="15daypass-${product.id}"]`);
+      if (card) {
+        card.closest('.category-item')?.querySelectorAll('.plan-card').forEach((other) => {
+          other.classList.toggle('selected', other === card);
+        });
+      }
+    } catch (_) {}
+  } else {
+    const planId = `punch-${product.id}`;
+    state.membershipPlanId = planId;
+    state.selectedProductId = product.id;
+    state.selectedProductType = 'punch-card';
+    state.valueCardQuantities.set(planId, 1);
+  }
 
   // Form/checkout step (addons step 3 is always skipped in this codebase).
   state.currentStep = 4;
@@ -1126,6 +1762,10 @@ async function advanceFirstClimbFromGym() {
   try { updateCartSummary(); } catch (_) {}
   scrollToTop();
   setTimeout(() => scrollToTop(), 200);
+
+  // Black Week: offer the coffee upsell on top of the form step.
+  // Continue/skip both re-assert step 4, leaving the selected card intact.
+  maybeShowBlackWeekBoostUpsell();
 }
 
 // Deeplink straight into the cart with Aalborg and one membership already chosen.
@@ -1253,22 +1893,30 @@ async function applyAalborgMembershipDeeplink() {
   }
 }
 
-// firstclimb is a one-per-customer offer. Block only when we have positive
+// Guarded landing routes are one-per-customer offers. Block only when we have positive
 // evidence of a prior purchase; never block on API/profile gaps.
-function blockFirstClimbExistingCustomer({ email, source } = {}) {
+function blockLandingExistingCustomer({ email, source } = {}) {
   const emailVal = (email || '').toLowerCase();
-  const title = (typeof t === 'function' && t('firstclimb.existingCustomer.title'))
+  const prefix = getActiveLandingGuard()?.i18nPrefix || 'firstclimb.existingCustomer';
+  const title = (typeof t === 'function' && t(`${prefix}.title`))
     || 'This offer is for new climbers only';
-  const baseBody = (typeof t === 'function' && t('firstclimb.existingCustomer.body'))
+  const baseBody = (typeof t === 'function' && t(`${prefix}.body`))
     || 'We already have a profile linked to your email {email}. You can still climb — pick one of our other products.';
   // Inline the email next to "your email" so it reads naturally. If we don't
   // have an email, strip the placeholder and the leading space before it.
   const body = emailVal
     ? baseBody.replace('{email}', emailVal)
     : baseBody.replace(/\s*\{email\}/g, '');
-  const ctaLabel = (typeof t === 'function' && t('firstclimb.existingCustomer.cta'))
+  const ctaLabel = (typeof t === 'function' && t(`${prefix}.cta`))
     || 'See other entry options';
   const closeLabel = (typeof t === 'function' && t('button.close')) || 'Close';
+  const fallbackCfg = getActiveLandingGuard()?.fallbackProduct || null;
+  const fallbackProduct = fallbackCfg ? resolveGuardFallbackProduct() : null;
+  const fallbackPriceKr = fallbackProduct ? roundToHalfKrone(getProductPriceCents(fallbackProduct) / 100) : 0;
+  const swapBase = (typeof t === 'function' && t(`${prefix}.swapCta`)) || 'Buy at regular price';
+  const swapLabel = fallbackPriceKr > 0
+    ? `${swapBase} (${formatPriceHalfKrone(fallbackPriceKr)} kr.)`
+    : swapBase;
 
   // Stop the checkout flow dead — disable the button so the modal isn't fighting
   // a stale click handler.
@@ -1301,7 +1949,8 @@ function blockFirstClimbExistingCustomer({ email, source } = {}) {
       <div class="firstclimb-modal-title" id="firstclimbBlockerTitle">${title}</div>
       <p class="firstclimb-modal-body">${body}</p>
       <div class="firstclimb-modal-actions">
-        <a class="firstclimb-modal-cta" href="/">${ctaLabel}</a>
+        ${fallbackCfg ? `<button type="button" class="firstclimb-modal-cta" data-action="landing-guard-swap">${swapLabel}</button>` : `<a class="firstclimb-modal-cta" href="/">${ctaLabel}</a>`}
+        ${fallbackCfg ? `<a class="firstclimb-modal-secondary" href="/">${ctaLabel}</a>` : ''}
       </div>
     </div>
   `);
@@ -1379,6 +2028,16 @@ const REQUIRED_FIELDS = [
   'password',
   'primaryGym',
 ];
+
+const BLACK_WEEK_SKIPPED_CREATE_FIELDS = new Set(['streetAddress', 'postalCode', 'city']);
+
+function isBlackWeekCreateForm() {
+  return document.body.classList.contains('blackweek-flow');
+}
+
+function isSkippedBlackWeekCreateField(fieldId) {
+  return isBlackWeekCreateForm() && BLACK_WEEK_SKIPPED_CREATE_FIELDS.has(fieldId);
+}
 
 const MEMBER_ERROR_FIELDS = [
   'memberFirstName',
@@ -1463,6 +2122,11 @@ function scheduleGymListRecovery(error) {
 }
 
 // API Integration Functions
+// Value-card detail payloads change rarely; cache them briefly so list
+// re-renders don't refetch (Sentry N+1: JOIN-BOULDERSDK-70) while campaign
+// price flips still surface within minutes.
+const VALUE_CARD_DETAIL_TTL_MS = 5 * 60 * 1000;
+
 class BusinessUnitsAPI {
   constructor(baseUrl = null) {
     const config = getApiConfig({ baseUrlOverride: baseUrl });
@@ -1704,25 +2368,46 @@ class BusinessUnitsAPI {
   }
 
   async getValueCardById(productId, businessUnitId = null) {
-    try {
-      const cacheBuster = `_t=${Date.now()}`;
-      const query = businessUnitId != null
-        ? `?businessUnit=${businessUnitId}&${cacheBuster}`
-        : `?${cacheBuster}`;
-      const url = buildApiUrl({
-        baseUrl: this.baseUrl,
-        useProxy: this.useProxy,
-        path: `/api/products/valuecards/${productId}${query}`,
-      });
-      const headers = {
-        'Accept-Language': getAcceptLanguageHeader(),
-        'Content-Type': 'application/json',
-      };
-      return await requestJson({ url, headers });
-    } catch (error) {
-      console.warn('[Boost Modal] Could not load value card details:', { productId, error });
-      return null;
+    // Detail payloads are localized and per business unit; every list render
+    // (language switch, step navigation) refetched them all, which Sentry
+    // flags as an N+1 API call pattern (JOIN-BOULDERSDK-70). Cache the fetch
+    // promise per session with a short TTL: concurrent callers share one
+    // request, failures delete the entry (not cached), and the TTL also
+    // bounds how long a hung request can pin the entry. Callers get a clone
+    // so in-place edits to a product object can never corrupt the cache.
+    const cacheKey = `${productId}|${businessUnitId ?? ''}|${getAcceptLanguageHeader()}`;
+    this._valueCardDetailCache = this._valueCardDetailCache || new Map();
+    const cached = this._valueCardDetailCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < VALUE_CARD_DETAIL_TTL_MS) {
+      return cached.promise.then((data) => (data ? structuredClone(data) : data));
     }
+    this._valueCardDetailCache.delete(cacheKey);
+
+    const fetchPromise = (async () => {
+      try {
+        const cacheBuster = `_t=${Date.now()}`;
+        const query = businessUnitId != null
+          ? `?businessUnit=${businessUnitId}&${cacheBuster}`
+          : `?${cacheBuster}`;
+        const url = buildApiUrl({
+          baseUrl: this.baseUrl,
+          useProxy: this.useProxy,
+          path: `/api/products/valuecards/${productId}${query}`,
+        });
+        const headers = {
+          'Accept-Language': getAcceptLanguageHeader(),
+          'Content-Type': 'application/json',
+        };
+        return await requestJson({ url, headers });
+      } catch (error) {
+        this._valueCardDetailCache.delete(cacheKey);
+        console.warn('[Boost Modal] Could not load value card details:', { productId, error });
+        return null;
+      }
+    })();
+
+    this._valueCardDetailCache.set(cacheKey, { promise: fetchPromise, at: Date.now() });
+    return fetchPromise.then((data) => (data ? structuredClone(data) : data));
   }
 
   // Step 8: Get additional catalog items - GET /api/products
@@ -2799,9 +3484,9 @@ class AuthAPI {
     
     try {
       sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      sessionStorage.removeItem('boulders_checkout_customer');
-      sessionStorage.removeItem('boulders_checkout_order');
-      sessionStorage.removeItem('boulders_checkout_member');
+      sessionStorage.removeItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
+      sessionStorage.removeItem(CHECKOUT_ORDER_STORAGE_KEY);
+      sessionStorage.removeItem(CHECKOUT_MEMBER_STORAGE_KEY);
     } catch (error) {
       console.warn('[Step 6] Could not clear tokens from sessionStorage:', error);
     }
@@ -3597,10 +4282,7 @@ class OrderAPI {
       if (amountInCentsFromCaller != null && typeof amountInCentsFromCaller === 'number' && !Number.isNaN(amountInCentsFromCaller)) {
         amount = Math.round(amountInCentsFromCaller);
       } else {
-        const allValueCards = [
-          ...(state.valueCards || []),
-          ...(state.campaignValueCards || []),
-        ];
+        const allValueCards = getAllValueCardProducts();
         const valueCardProduct = allValueCards.find(p =>
           p.id === productId || p.id === Number(productId) || String(p.id) === String(productId)
         ) || (state.allRawProducts || []).find(p =>
@@ -3745,7 +4427,7 @@ class OrderAPI {
           ? error.payload
           : JSON.stringify(error.payload);
         console.error(`[Step 7] Get order error (${error.status || 'unknown'}):`, payloadText || error);
-        if (isLocalDev && isRateLimitError(error)) {
+        if (isLocalDev && isRateLimitLikeError(error)) {
           const retryMs = getRetryDelayFromError(error);
           orderGetCooldownUntil = Date.now() + retryMs;
           console.warn(`[Step 7] getOrder rate limited. Cooling down for ${Math.ceil(retryMs / 1000)}s`);
@@ -4245,7 +4927,7 @@ async function validateTokensOnLoad() {
     await authAPI.validateToken();
     console.log('[Step 6] Token validated successfully');
   } catch (error) {
-    const isRateLimit = isRateLimitError(error);
+    const isRateLimit = isRateLimitLikeError(error);
     if (isRateLimit) {
       const retryMs = getRetryDelayFromError(error);
       tokenValidationCooldownUntil = Date.now() + retryMs;
@@ -4260,7 +4942,7 @@ async function validateTokensOnLoad() {
         console.log('[Step 6] Token refreshed after validation failure');
         // Header auth indicator will be updated by refreshToken() function
       } catch (refreshError) {
-        const refreshRateLimited = isRateLimitError(refreshError);
+        const refreshRateLimited = isRateLimitLikeError(refreshError);
         if (refreshRateLimited) {
           const retryMs = getRetryDelayFromError(refreshError);
           tokenValidationCooldownUntil = Date.now() + retryMs;
@@ -4407,6 +5089,9 @@ async function loadProductsFromAPI() {
   const isFreeTrialLandingRoute = activeLandingRoute?.componentName === 'LandingFreeTrial';
   const isFirstMonthFreeLandingRoute = activeLandingRoute?.componentName === 'LandingFirstMonthFree';
   const isFirstClimbLandingRoute = activeLandingRoute?.componentName === 'LandingFirstClimb';
+  const is15DayPassLandingRoute = activeLandingRoute?.componentName === 'Landing15DayPass';
+  const isBlackWeekLandingRoute = activeLandingRoute?.componentName === 'LandingBlackWeek';
+  const blackWeekWindowOpen = isBlackWeekWindowOpen();
   const displayLabelOptions = isFreeTrialLandingRoute
     ? { allowedVisibilityLabels: ['secret'] }
     : isFirstMonthFreeLandingRoute
@@ -4415,11 +5100,27 @@ async function loadProductsFromAPI() {
         // Accept the firstclimb label itself as a visibility token so a BRP product
         // carrying only `firstclimb` (no Public/Secret/PublicCampaign) still passes.
         ? { allowedVisibilityLabels: ['firstclimb', 'secret', 'public', 'publiccampaign'] }
-        : {};
+        : is15DayPassLandingRoute
+          // Accept the 15_day_259 label itself as a visibility token so the BRP
+          // product carrying only `15_day_259` (no Public/Secret) still passes.
+          ? { allowedVisibilityLabels: ['15_day_259', 'secret', 'public', 'publiccampaign'] }
+        // No 'secret' here: the window is open on every route, and 'secret' is how
+        // landing-only products (e.g. the free trial) are kept off the main catalog.
+        : isBlackWeekLandingRoute || blackWeekWindowOpen
+          ? { allowedVisibilityLabels: ['blackweekpunchcard', 'blackweekpunchcards', 'blackweekcoffee', 'public', 'publiccampaign'] }
+          : {};
 
   // Deduplicate concurrent calls (preload + step transition + showStep)
   if (productsLoadPromise) {
     return productsLoadPromise;
+  }
+
+  // Black Week landing: placeholder cards while the request is out, so step 2
+  // opens on the picker's outline instead of an empty page. Mounted here, at
+  // the start of the load, so the preload on gym click has them in place
+  // before the step is shown.
+  if (isBlackWeekLandingRoute && blackWeekWindowOpen) {
+    showBlackWeekShopSkeleton();
   }
 
   productsLoadPromise = (async () => {
@@ -4586,6 +5287,15 @@ async function loadProductsFromAPI() {
           return false;
         }
       }
+
+      // Black Week SKUs: sellable only while the window is open (Hidden still blocks).
+      if (isBlackWeekProduct(product)) {
+        if (!blackWeekWindowOpen) return false;
+        const hasHiddenLabel = product.productLabels?.some(
+          (label) => label.name && label.name.toLowerCase() === 'hidden'
+        );
+        return !hasHiddenLabel;
+      }
       
       // Check: Label-based filtering
       // Normal flow: apply visibility labels. Landing flows with explicit label filters bypass this gate.
@@ -4596,6 +5306,9 @@ async function loadProductsFromAPI() {
       return true;
     });
     
+    // Snapshot before the landing-label filter: the Black Week pool (boost
+    // coffee upsell) must survive on label-filtered landing routes too.
+    const valueCardsBeforeLandingFilter = valueCards;
     if (requiredLandingLabels) {
       const beforeSubscriptionLandingFilter = subscriptions.length;
       const beforeValueCardLandingFilter = valueCards.length;
@@ -4656,9 +5369,15 @@ async function loadProductsFromAPI() {
       return true;
     });
     
+    // Black Week value cards are never shown in Campaign / Punch Card categories.
+    // Sourced from the pre-landing-filter list so the boost coffee upsell also
+    // works on label-filtered landing routes (/membership-offer, /freetrial, /99kr).
+    const blackWeekValueCards = valueCardsBeforeLandingFilter.filter((product) => isBlackWeekProduct(product));
+
     // Separate value cards: those with "PublicCampaign" go to Campaign category
     // Value cards with "PublicCampaign" should appear in Campaign, not in Punch Card category
     const campaignValueCards = valueCards.filter(product => {
+      if (isBlackWeekProduct(product)) return false;
       // Check if product has "PublicCampaign" label
       const hasPublicCampaignLabel = product.productLabels?.some(
         label => label.name && label.name.toLowerCase() === 'publiccampaign'
@@ -4668,6 +5387,7 @@ async function loadProductsFromAPI() {
     
     // Regular value cards (without "PublicCampaign") go to Punch Card category
     const regularValueCards = valueCards.filter(product => {
+      if (isBlackWeekProduct(product)) return false;
       const hasPublicCampaignLabel = product.productLabels?.some(
         label => label.name && label.name.toLowerCase() === 'publiccampaign'
       );
@@ -4685,11 +5405,12 @@ async function loadProductsFromAPI() {
     });
     dayPassSubscriptions.sort(byPriceHighToLow);
     regularValueCards.sort(byPriceHighToLow);
+    blackWeekValueCards.sort(byPriceHighToLow);
 
     // Enrich value card products with GET /api/products/valuecards/{id} when the list payload
     // omits unit/clip fields (authoritative counts for cart totals).
     try {
-      await mergeValueCardProductDetails([campaignValueCards, regularValueCards]);
+      await mergeValueCardProductDetails([campaignValueCards, regularValueCards, blackWeekValueCards]);
     } catch (mergeErr) {
       console.warn('[Products] Value card detail merge failed:', mergeErr);
     }
@@ -4700,6 +5421,7 @@ async function loadProductsFromAPI() {
     state.subscriptions = membershipSubscriptions;
     state.dayPassSubscriptions = dayPassSubscriptions;
     state.valueCards = regularValueCards; // Only non-campaign value cards go to Punch Card category
+    state.blackWeekProducts = blackWeekWindowOpen ? blackWeekValueCards : [];
     
     if (activeLandingRoute) {
       const displayCandidates = [
@@ -4708,6 +5430,7 @@ async function loadProductsFromAPI() {
         ...dayPassSubscriptions,
         ...campaignValueCards,
         ...regularValueCards,
+        ...blackWeekValueCards,
       ];
       const uniqueDisplayCandidates = displayCandidates.filter((product, index, arr) => {
         const productKind = product?.priceWithInterval?.price?.amount !== undefined ? 'subscription' : 'valuecard';
@@ -4719,7 +5442,9 @@ async function loadProductsFromAPI() {
           return `${candidateKind}:${candidateId}` === identity;
         }) === index;
       });
-      const matched = getDisplayableRouteMatchedProducts(uniqueDisplayCandidates, activeLandingRoute.labelKey, displayLabelOptions)
+      const matched = (activeLandingRoute.componentName === 'LandingBlackWeek'
+        ? uniqueDisplayCandidates.filter((product) => isBlackWeekProduct(product))
+        : getDisplayableRouteMatchedProducts(uniqueDisplayCandidates, activeLandingRoute.labelKey, displayLabelOptions))
         .filter((product) => hasRequiredLabels(product, requiredLandingLabels))
         .sort(byPriceHighToLow);
       state.landingMatchedProducts = activeLandingRoute.mode === 'single'
@@ -4734,7 +5459,9 @@ async function loadProductsFromAPI() {
     }
 
 
-    // Re-render the membership plans with API data
+    // Re-render the membership plans with API data. The placeholders go first:
+    // renderProductsFromAPI() skips when the lists already have children.
+    clearBlackWeekShopSkeleton();
     renderProductsFromAPI();
     updateCartSummary();
     // Access-step FAQ mentions Single Gym and Fitness only when those products are in the catalog.
@@ -4742,10 +5469,19 @@ async function loadProductsFromAPI() {
       renderFAQ();
     }
 
+    if (blackWeekWindowOpen && isUserAuthenticated() && state.customerId) {
+      refreshBlackWeekOwnedCaps(state.customerId)
+        .then(() => {
+          syncBlackWeekQuantityUI();
+        })
+        .catch((err) => console.warn('[Black Week] Cap refresh after product load failed:', err));
+    }
+
     // Prewarm boost modal resources in the background so first open feels instant.
     prewarmBoostModalResources();
   } catch (error) {
     console.error('Failed to load products from API:', error);
+    clearBlackWeekShopSkeleton();
     // Show error message to user
     showToast('Failed to load membership options. Please try again later.', 'error');
     throw error;
@@ -4773,6 +5509,8 @@ function getProductsRenderKey() {
     ids(state.subscriptions),
     ids(state.dayPassSubscriptions),
     ids(state.valueCards),
+    ids(state.blackWeekProducts),
+    isBlackWeekWindowOpen() ? '1' : '0',
   ].join('|');
 }
 
@@ -4782,6 +5520,1089 @@ function productsAlreadyRendered(key) {
   if (key === null || key !== lastProductsRenderKey) return false;
   return Array.from(document.querySelectorAll('.plans-list'))
     .some((list) => list.children.length > 0);
+}
+
+function getBlackWeekPriceKr(product) {
+  const cents = product?.price?.amount ?? product?.amount ?? 0;
+  return roundToHalfKrone(Number(cents) / 100);
+}
+
+/** 10 paid + 3 free → “was” price is unit rate × 13. */
+function getBlackWeekPunchWasPriceKr(priceKr) {
+  return roundToHalfKrone(priceKr * 13 / 10);
+}
+
+// The normal price a Black Week card is compared with: the picker strikes it
+// through and the cart counts the saving from it. 0 when the card has none.
+function getBlackWeekWasPriceKr(product) {
+  const price = getBlackWeekPriceKr(product);
+  if (!isBlackWeekCoffeeProduct(product)) return getBlackWeekPunchWasPriceKr(price);
+  // Under 300 kr the coffee card price counts as the Black Week half price.
+  return price > 0 && price < 300 ? roundToHalfKrone(price * 2) : 0;
+}
+
+// Black Week prints whole kroner: "1.657,50" reads as "1.658". Display rounding
+// only — the order and the per-line savings keep their exact amounts, and a sum
+// is rounded once as a whole, not line by line.
+function formatBlackWeekKr(amount) {
+  return `${formatPriceHalfKrone(Math.round(amount))} kr`;
+}
+
+function formatBlackWeekCountdown(now = Date.now()) {
+  const ms = BLACK_WEEK_END_MS - now;
+  if (ms <= 0) return isDaFallback() ? 'nu' : 'now';
+  const totalMin = Math.floor(ms / 60000);
+  const days = Math.floor(totalMin / (60 * 24));
+  const hours = Math.floor((totalMin % (60 * 24)) / 60);
+  const mins = totalMin % 60;
+  const hourUnit = isDaFallback() ? 't' : 'h';
+  return `${days}d ${hours}${hourUnit} ${mins}m`;
+}
+
+let blackWeekCountdownTimer = null;
+function startBlackWeekCountdown() {
+  if (blackWeekCountdownTimer) return;
+  blackWeekCountdownTimer = setInterval(() => {
+    if (!isBlackWeekWindowOpen()) {
+      stopBlackWeekCountdown();
+      renderBlackWeekHeaderBar();
+      // Never yank a buyer who is past the picker: mid-checkout, on a payment
+      // return, or on the confirmation the redirect would lose the form or a
+      // paid order's receipt. They keep the page; sellability is gated anyway.
+      if (
+        isBlackWeekRoute() &&
+        !isPaymentReturnPage() &&
+        !state.checkoutInProgress &&
+        (Number(state.currentStep) || 1) < 4
+      ) {
+        window.location.replace('/');
+      }
+      return;
+    }
+    const nodes = document.querySelectorAll('[data-bw-countdown]');
+    if (!nodes.length) {
+      stopBlackWeekCountdown();
+      return;
+    }
+    const label = formatBlackWeekCountdown();
+    nodes.forEach((el) => {
+      el.textContent = label;
+    });
+  }, 30000);
+}
+
+function stopBlackWeekCountdown() {
+  if (blackWeekCountdownTimer) {
+    clearInterval(blackWeekCountdownTimer);
+    blackWeekCountdownTimer = null;
+  }
+}
+
+function isDaFallback() {
+  return String(state?.language || 'da-DK').toLowerCase().startsWith('da');
+}
+
+function getBlackWeekPunchSegments(products) {
+  const punches = (products || []).filter((p) => isBlackWeekPunchProduct(p));
+  const known = [
+    { key: 'adult', number: '832' },
+    { key: 'youth', number: '831' },
+    { key: 'junior', number: '830' },
+  ];
+  const used = new Set();
+  const segments = [];
+  known.forEach((slot) => {
+    const product = punches.find((p) => getProductNumberKey(p) === slot.number);
+    if (!product) return;
+    used.add(getProductNumericId(product));
+    segments.push({ ...slot, product, label: product.name || slot.key, hint: '' });
+  });
+  punches.forEach((product) => {
+    const id = getProductNumericId(product);
+    if (used.has(id)) return;
+    segments.push({
+      key: 'other',
+      number: getProductNumberKey(product),
+      product,
+      label: product.name || 'Klippekort',
+      hint: '',
+    });
+  });
+  return segments;
+}
+
+// The picker's name and age hint for each known punch card, keyed like the
+// segments above. The cart names its lines from the same labels.
+function getBlackWeekPunchCopy() {
+  const isDa = isDaFallback();
+  return {
+    adult: { label: isDa ? 'Voksen' : 'Adult', hint: isDa ? 'Fra 21 år' : 'From 21' },
+    youth: { label: isDa ? 'Studerende & Ung' : 'Student & youth', hint: isDa ? '16–20 år eller studiekort' : '16–20 or student ID' },
+    junior: { label: isDa ? 'Junior' : 'Junior', hint: isDa ? 'Til og med 15 år' : 'Up to 15' },
+  };
+}
+
+// The Black Week checkout has its own cart: the picker's names, a price on
+// every line, the saving and the pickup gym. Same switch as its short create
+// form (isBlackWeekCreateForm).
+function isBlackWeekCart() {
+  return document.body.classList.contains('blackweek-flow');
+}
+
+// What the cart calls a Black Week card: the picker's section and card title,
+// e.g. "Klippekort · Voksen". BRP's product names read differently.
+function getBlackWeekCartLineName(product) {
+  const isDa = isDaFallback();
+  if (isBlackWeekCoffeeProduct(product)) return product.name || (isDa ? 'Kaffekort' : 'Coffee card');
+  const segment = getBlackWeekPunchSegments([product])[0];
+  const names = getBlackWeekPunchCopy()[segment?.key];
+  if (!names) return product.name || (isDa ? 'Klippekort' : 'Punch card');
+  return `${isDa ? 'Klippekort' : 'Punch card'} · ${names.label}`;
+}
+
+// What the Black Week cart lists: every Black Week card in the picker's order,
+// in the cart or not. A card that is not in the cart is a row with quantity 0,
+// so it can be added right there, and a row keeps its place when its quantity
+// changes. Quantities and line totals are the cart's own (state.cartItems).
+// Empty when the cart is not the Black Week one, or holds anything else than
+// Black Week cards: such a cart is drawn the regular way, line by line.
+function getBlackWeekCartRows() {
+  if (!isBlackWeekCart()) return [];
+  const products = Array.isArray(state.blackWeekProducts) ? state.blackWeekProducts : [];
+  const ordered = [
+    ...getBlackWeekPunchSegments(products).map((segment) => segment.product),
+    ...getBlackWeekCoffeeProducts(products),
+  ];
+  const items = state.cartItems || [];
+  const rows = ordered.map((product) => {
+    const id = getProductNumericId(product);
+    const item = items.find((candidate) => (
+      candidate.type === 'value-card' && getProductNumericId(candidate.productId ?? candidate.id) === id
+    ));
+    const quantity = Number(item?.quantity) || 0;
+    const unitKr = getBlackWeekPriceKr(product);
+    const wasKr = getBlackWeekWasPriceKr(product);
+    return {
+      item,
+      id,
+      kind: isBlackWeekCoffeeProduct(product) ? 'coffee' : 'punch',
+      name: getBlackWeekCartLineName(product),
+      description: product.externalDescription || product.description || '',
+      quantity,
+      unitKr,
+      totalKr: item ? item.amount : 0,
+      savingKr: wasKr > unitKr ? roundToHalfKrone((wasKr - unitKr) * quantity) : 0,
+    };
+  });
+  if (items.some((item) => !rows.some((row) => row.item === item))) return [];
+
+  // How many more cards of each kind the buyer may add, as in the picker.
+  const caps = getBlackWeekRemainingCaps();
+  const inCart = (kind) => rows.reduce((sum, row) => sum + (row.kind === kind ? row.quantity : 0), 0);
+  const room = {
+    punch: Math.max(0, caps.punch - inCart('punch')),
+    coffee: Math.max(0, caps.coffee - inCart('coffee')),
+  };
+  return rows.map((row) => ({ ...row, room: room[row.kind] }));
+}
+
+// Draws the rows of the Black Week cart into the cart list. Once they are on
+// screen a render updates them in place, like the picker: the quantity controls
+// animate with CSS transitions and hold the keyboard focus, and both need the
+// same elements before and after a change. `createInfoIcon` is the cart's
+// builder for the info icon after a product name. False when this cart has no
+// Black Week rows, and the caller then draws it the regular way.
+function renderBlackWeekCartRows(createInfoIcon) {
+  const allRows = getBlackWeekCartRows();
+  if (!allRows.length || !DOM.cartItems) return false;
+  // Only the cards in the cart are rows. A coffee card that is not there yet
+  // gets the add-on line below the rows instead.
+  const rows = allRows.filter((row) => row.quantity > 0);
+  if (!rows.length) return false;
+  const isDa = isDaFallback();
+
+  const next = document.createDocumentFragment();
+  rows.forEach((row, index) => {
+    const line = document.createElement('div');
+    line.className = 'cart-item cart-item--bw';
+
+    const title = document.createElement('span');
+    title.className = 'cart-item-title';
+    const info = createInfoIcon(row.description);
+    if (info) {
+      // The info icon wraps together with the last word of the name, so a name
+      // that takes two lines on a phone keeps the icon next to its text.
+      const lastWordStart = row.name.lastIndexOf(' ') + 1;
+      const tail = document.createElement('span');
+      tail.className = 'cart-item-title-tail';
+      tail.append(row.name.slice(lastWordStart), info);
+      title.append(row.name.slice(0, lastWordStart), tail);
+    } else {
+      title.textContent = row.name;
+    }
+
+    const total = document.createElement('span');
+    total.className = 'cart-item-total';
+    total.textContent = row.quantity > 0 ? formatBlackWeekKr(row.totalKr) : '';
+
+    const meta = document.createElement('span');
+    meta.className = 'cart-item-meta';
+    const perCard = `${formatBlackWeekKr(row.unitKr)} ${isDa ? 'pr. kort' : 'per card'}`;
+    meta.textContent = row.kind === 'punch'
+      ? `${isDa ? '13 klip' : '13 punches'} · ${perCard}`
+      : perCard;
+
+    const control = document.createElement('template');
+    control.innerHTML = sanitizeHTML(blackWeekQtyControlHtml({
+      kind: row.kind,
+      productId: row.id,
+      qty: row.quantity,
+      room: row.room,
+      name: row.name,
+    }));
+
+    line.append(title, total, meta, control.content);
+    next.append(line);
+
+    // Under the last card of a kind: why its plus buttons are off, once the
+    // limit is reached.
+    if (rows[index + 1]?.kind !== row.kind) {
+      const limit = document.createElement('p');
+      limit.className = 'cart-item-limit';
+      limit.hidden = row.room > 0;
+      if (row.kind === 'coffee') {
+        limit.textContent = isDa
+          ? `Max ${BLACK_WEEK_COFFEE_CAP} kaffekort pr. person`
+          : `Max ${BLACK_WEEK_COFFEE_CAP} coffee cards per person`;
+      } else {
+        limit.textContent = isDa
+          ? `Max ${BLACK_WEEK_PUNCH_CAP} klippekort pr. person`
+          : `Max ${BLACK_WEEK_PUNCH_CAP} punch cards per person`;
+      }
+      next.append(limit);
+    }
+  });
+
+  // No coffee card in the cart: one line offers it, and its + puts it there.
+  const coffeeRow = allRows.find((row) => row.kind === 'coffee' && row.room > 0);
+  if (coffeeRow && !rows.some((row) => row.kind === 'coffee')) {
+    const addon = document.createElement('div');
+    addon.className = 'cart-item cart-item--bw cart-item--bw-upsell';
+
+    const title = document.createElement('span');
+    title.className = 'cart-item-title';
+    title.textContent = `☕ ${isDa ? 'Kaffekort til halv pris' : 'Coffee card at half price'}`;
+
+    const meta = document.createElement('span');
+    meta.className = 'cart-item-meta';
+    const price = document.createElement('b');
+    price.textContent = formatBlackWeekKr(coffeeRow.unitKr);
+    meta.append(price);
+    const wasKr = getBlackWeekWasPriceKr((state.blackWeekProducts || []).find((p) => getProductNumericId(p) === coffeeRow.id));
+    if (wasKr > coffeeRow.unitKr) {
+      const was = document.createElement('s');
+      was.className = 'bw-upsell-was';
+      was.textContent = formatBlackWeekKr(wasKr);
+      meta.append(' ', was);
+    }
+
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'bw-upsell-add';
+    add.dataset.action = 'bw-qty';
+    add.dataset.kind = 'coffee';
+    add.dataset.delta = '1';
+    add.dataset.productId = String(coffeeRow.id);
+    add.textContent = isDa ? '+ Tilføj' : '+ Add';
+    add.setAttribute('aria-label', isDa ? `Tilføj ${coffeeRow.name}` : `Add ${coffeeRow.name}`);
+
+    addon.append(title, add, meta);
+    next.append(addon);
+  }
+
+  if (DOM.cartItems.querySelector(':scope > .cart-item--bw')) {
+    patchChildren(DOM.cartItems, next);
+  } else {
+    DOM.cartItems.replaceChildren(next);
+  }
+  if (DOM.cartAddonItems) {
+    DOM.cartAddonItems.innerHTML = '';
+    DOM.cartAddonItems.style.display = 'none';
+  }
+  return true;
+}
+
+function ensureBlackWeekDefaultSelection(products) {
+  state.subscriptionAdditions = [];
+  state.selectedAddonIds = [];
+  if (state.addonIds?.size) state.addonIds.clear();
+  // Drop any boost-modal coffee quantities picked in the signup flow, so
+  // crossing to /black-week never carries ghost upsell lines.
+  state.boostCoffeeQtys = {};
+  // A cart restored after a failed payment that came in before the products did.
+  takeRestoredBlackWeekCart();
+  applyBlackWeekSelectionToCartState();
+}
+
+function ensureBlackWeekStickyBar() {
+  let bar = document.getElementById('blackWeekShopBar');
+  if (bar) return bar;
+  bar = document.createElement('div');
+  bar.id = 'blackWeekShopBar';
+  bar.className = 'bw-shop-bar';
+  bar.hidden = true;
+  bar.innerHTML = sanitizeHTML(`
+    <div class="bw-shop-bar-in">
+      <div class="bw-tot">
+        <span data-bw-summary></span>
+        <b data-bw-total>0 kr</b>
+      </div>
+      <button type="button" class="bw-cta" data-action="continue-blackweek">Fortsæt</button>
+    </div>
+  `);
+  document.body.appendChild(bar);
+  return bar;
+}
+
+function removeBlackWeekStickyBar() {
+  document.getElementById('blackWeekShopBar')?.remove();
+  if (!document.querySelector('#blackWeekHeaderBar [data-bw-countdown]')) {
+    stopBlackWeekCountdown();
+  }
+}
+
+function updateBlackWeekStickyBar({ totalKr, summary, canContinue }) {
+  const bar = ensureBlackWeekStickyBar();
+  if (!bar.querySelector('[data-bw-summary]')) {
+    bar.remove();
+    return updateBlackWeekStickyBar({ totalKr, summary, canContinue });
+  }
+  // The bar belongs to the picker's step. The picker also re-renders on other
+  // steps (a language switch on the checkout), and there the bar stays away
+  // until showStep() brings it back.
+  bar.hidden = state.currentStep !== 2;
+  const totalEl = bar.querySelector('[data-bw-total]');
+  const summaryEl = bar.querySelector('[data-bw-summary]');
+  const cta = bar.querySelector('[data-action="continue-blackweek"]');
+  const isDa = isDaFallback();
+  if (totalEl) totalEl.textContent = formatBlackWeekKr(totalKr);
+  if (summaryEl) summaryEl.textContent = summary || '';
+  if (cta) {
+    cta.disabled = !canContinue;
+    // This button leads to the checkout step. "Gå til betaling" is on the cart's
+    // pay button there, which is the one that opens the payment.
+    cta.textContent = isDa ? 'Til kassen' : 'Checkout';
+  }
+}
+
+// True when the real card picker is on screen. Its loading skeleton borrows the
+// .bw-shop wrapper for the styles and does not count as the shop.
+function isBlackWeekShopMounted() {
+  return Boolean(document.querySelector('[data-bw-shop-root] .bw-shop:not(.bw-shop--loading)'));
+}
+
+// Section headers shared by the card picker and its loading skeleton. One per
+// card kind instead of a single title over the whole shop.
+function blackWeekPunchHeadingHtml() {
+  const isDa = isDaFallback();
+  return `
+        <h2 class="bw-title">${isDa ? 'Vælg dit klippekort' : 'Choose your punch card'}</h2>`;
+}
+
+function blackWeekCoffeeHeadingHtml() {
+  const isDa = isDaFallback();
+  return `
+        <h2 class="bw-title bw-title--coffee">${isDa ? 'Vælg antal Kaffekort' : 'Choose number of coffee cards'}</h2>`;
+}
+
+// Placeholder cards for the Black Week picker while the catalog request is out.
+// Built from the shop's own markup (three punch cards, one coffee card) so it
+// takes up the room the real picker will. Only fills an empty picker: once
+// cards are on screen, a reload keeps them until the fresh ones arrive.
+function showBlackWeekShopSkeleton() {
+  const host = document.querySelector('[data-category="blackweek"]');
+  const root = host?.querySelector('[data-bw-shop-root]');
+  if (!root || root.children.length > 0) return;
+
+  const bar = (variant) => `<span class="skeleton skeleton--${variant}"></span>`;
+  const label = `<div class="bw-lab"><span>${bar('lg')}</span><span>${bar('xs')}</span></div>`;
+  const card = `
+          <div class="bw-choice">
+            <div class="bw-choice-main">
+              <div class="bw-choice-title">${bar('sm')}</div>
+              <div class="bw-choice-desc">${bar('md')}</div>
+              ${bar('pill')}
+            </div>
+            <div class="bw-choice-price">
+              <b>${bar('xs')}</b>
+              <span class="bw-was">${bar('xs')}</span>
+              <div class="bw-q">${bar('round')}</div>
+            </div>
+          </div>`;
+
+  // The host is collapsed until something renders into it; open it the way the
+  // shop render does so the placeholders are visible.
+  host.classList.add('expanded', 'selected');
+  root.innerHTML = sanitizeHTML(`
+    <div class="bw-shop bw-shop--loading">
+      <div class="bw-wrap">
+        ${blackWeekPunchHeadingHtml()}
+        <span class="visually-hidden">${t('modal.loading')}</span>
+        <div aria-hidden="true">
+          ${label}
+          ${card.repeat(3)}
+          <div class="bw-note">${bar('lg')}</div>
+          ${blackWeekCoffeeHeadingHtml()}
+          ${label}
+          ${card}
+          <div class="bw-other">${bar('xl')}</div>
+        </div>
+      </div>
+    </div>
+  `);
+}
+
+function clearBlackWeekShopSkeleton() {
+  document.querySelector('[data-bw-shop-root] .bw-shop--loading')?.remove();
+}
+
+// The quantity control of a Black Week card, in the picker and in the cart. All
+// three parts are always in the markup and data-qty carries the state. At 0 the
+// CSS folds the minus button and the number away behind the plus button, and
+// the number is a column of digits that the CSS slides to the current one. That
+// lets the control open, close and count with transitions. `room` is how many
+// more cards of this kind fit under the limit, and `name` is the card the two
+// buttons are named after for a screen reader.
+function blackWeekQtyControlHtml({ kind, productId, qty, room, name }) {
+  const isDa = isDaFallback();
+  const button = (delta, className, sign, label, isOff = false) => `<button type="button" class="${className}" data-action="bw-qty" data-kind="${kind}" data-delta="${delta}" data-product-id="${productId}" aria-label="${escapeHtml(label)}"${isOff ? ' aria-disabled="true"' : ''}>${sign}</button>`;
+  const cap = kind === 'coffee' ? BLACK_WEEK_COFFEE_CAP : BLACK_WEEK_PUNCH_CAP;
+  const digits = Array.from({ length: cap }, (_, i) => `<span>${i + 1}</span>`).join('');
+  const minus = button(-1, 'minus', '−', `${isDa ? 'Fjern' : 'Remove'} ${name}`);
+  const plus = room > 0
+    ? button(1, 'plus', '+', `${isDa ? 'Tilføj' : 'Add'} ${name}`)
+    : button(1, 'plus dis', '+', `${isDa ? 'Tilføj' : 'Add'} ${name}`, true);
+  return `<div class="bw-q" data-qty="${qty}">${minus}<span class="bw-q-num"><span class="visually-hidden">${qty}</span><span class="bw-q-digits" aria-hidden="true">${digits}</span></span>${plus}</div>`;
+}
+
+function renderBlackWeekCategory({ landingMode = false } = {}) {
+  const categoryItem = document.querySelector('[data-category="blackweek"]');
+  const root = categoryItem?.querySelector('[data-bw-shop-root]') || categoryItem?.querySelector('.plans-list');
+  if (!categoryItem || !root) return;
+
+  const products = Array.isArray(state.blackWeekProducts) ? state.blackWeekProducts : [];
+  const windowOpen = isBlackWeekWindowOpen();
+  // Full shop is exclusive to /black-week — never mount it on the main catalog.
+  const showShop = landingMode && windowOpen && products.length > 0;
+
+  if (!showShop) {
+    state.blackWeekReview = false;
+    categoryItem.style.display = 'none';
+    root.innerHTML = '';
+    removeBlackWeekStickyBar();
+    if (!landingMode) document.body.classList.remove('blackweek-flow');
+    return;
+  }
+
+  categoryItem.style.display = '';
+  categoryItem.classList.add('expanded', 'selected', 'bw-shop-host');
+  categoryItem.dataset.landingLocked = 'true';
+  document.body.classList.add('blackweek-flow');
+
+  ensureBlackWeekDefaultSelection(products);
+
+  const caps = getBlackWeekRemainingCaps();
+  const segments = getBlackWeekPunchSegments(products);
+  const coffeeProducts = getBlackWeekCoffeeProducts(products);
+
+  const punchQty = blackWeekQtyTotal('punch');
+  const coffeeQty = blackWeekQtyTotal('coffee');
+  const isDa = isDaFallback();
+  const punchRoom = Math.max(0, caps.punch - punchQty);
+  const coffeeRoom = Math.max(0, caps.coffee - coffeeQty);
+  const canContinue = (punchQty + coffeeQty) >= 1;
+
+  const copy = getBlackWeekPunchCopy();
+
+  const choiceCard = ({ on, kind, productId, name, title, desc, pill, price, was, qty, room }) => `
+    <div class="bw-choice ${on ? 'on' : ''}">
+      <div class="bw-choice-main">
+        <div class="bw-choice-title">${title}</div>
+        <div class="bw-choice-desc">${desc}</div>
+        ${pill ? `<span class="bw-pill">${pill}</span>` : ''}
+      </div>
+      <div class="bw-choice-price">
+        <b>${formatBlackWeekKr(price)}</b>
+        ${was > price ? `<span class="bw-was">${formatBlackWeekKr(was)}</span>` : ''}
+        ${blackWeekQtyControlHtml({ kind, productId, qty, room, name })}
+      </div>
+    </div>`;
+
+  let punchSpend = 0;
+  const punchChoices = segments.map((seg) => {
+    if (!seg.product) return '';
+    const id = getProductNumericId(seg.product);
+    const qty = blackWeekQtyOf('punch', id);
+    const price = getBlackWeekPriceKr(seg.product);
+    const was = getBlackWeekWasPriceKr(seg.product);
+    const names = copy[seg.key] || { label: seg.label || seg.product.name, hint: seg.hint || '' };
+    if (qty > 0) {
+      punchSpend += price * qty;
+    }
+    return choiceCard({
+      on: qty > 0,
+      kind: 'punch',
+      productId: id,
+      name: getBlackWeekCartLineName(seg.product),
+      title: names.label,
+      // The punch count sits in the hint line, where it doesn't wrap the title.
+      desc: names.hint ? `${names.hint} · ${isDa ? '13 klip' : '13 punches'}` : (isDa ? '13 klip' : '13 punches'),
+      // The deal is already on the card as the struck-through price; the pill
+      // says what it comes to. Display rounding keeps the three numbers
+      // consistent: 1.658 − 1.275 = Spar 383.
+      pill: was > price ? `${isDa ? 'Spar' : 'Save'} ${formatBlackWeekKr(was - price)}` : '',
+      price,
+      was,
+      qty,
+      room: punchRoom,
+    });
+  }).join('');
+
+  let coffeeSpend = 0;
+  let coffeeHalfPrice = false;
+  const coffeeChoices = coffeeProducts.map((product) => {
+    const id = getProductNumericId(product);
+    const qty = blackWeekQtyOf('coffee', id);
+    const price = getBlackWeekPriceKr(product);
+    const was = getBlackWeekWasPriceKr(product);
+    const name = product.name || (isDa ? 'Kaffekort' : 'Coffee card');
+    if (was > price) coffeeHalfPrice = true;
+    if (qty > 0) {
+      coffeeSpend += price * qty;
+    }
+    return choiceCard({
+      on: qty > 0,
+      kind: 'coffee',
+      productId: id,
+      name: getBlackWeekCartLineName(product),
+      title: name,
+      desc: isDa ? '11 varme drikke · alle 11 haller' : '11 hot drinks · all 11 gyms',
+      pill: was > price ? '-50%' : '',
+      price,
+      was,
+      qty,
+      room: coffeeRoom,
+    });
+  }).join('');
+
+  const totalKr = roundToHalfKrone(punchSpend + coffeeSpend);
+  const summaryParts = [];
+  if (punchQty > 0) {
+    summaryParts.push(isDa
+      ? `${punchQty} klippekort`
+      : `${punchQty} punch card${punchQty === 1 ? '' : 's'}`);
+  }
+  if (coffeeQty > 0) {
+    summaryParts.push(isDa
+      ? `${coffeeQty} kaffekort`
+      : `${coffeeQty} coffee card${coffeeQty === 1 ? '' : 's'}`);
+  }
+
+  const shopHtml = sanitizeHTML(`
+    <div class="bw-shop">
+      <div class="bw-wrap">
+        ${punchChoices ? `
+        ${blackWeekPunchHeadingHtml()}
+        <div class="bw-lab"><span>${isDa ? 'KLIPPEKORT · 13 KLIP FOR 10' : 'PUNCH CARD · 13 FOR 10'}</span><span>MAX 3${caps.punch < BLACK_WEEK_PUNCH_CAP ? ` · ${caps.punch}` : ''}</span></div>
+        ${punchChoices}
+        <div class="bw-note">${isDa ? 'Max 3 klippekort pr. person' : 'Max 3 punch cards per person'}</div>` : ''}
+        ${coffeeChoices ? `
+        ${blackWeekCoffeeHeadingHtml()}
+        <div class="bw-lab"><span>${isDa ? 'KAFFEKORT' : 'COFFEE CARD'}${coffeeHalfPrice ? (isDa ? ' · HALV PRIS' : ' · HALF PRICE') : ''}</span><span>MAX 5${caps.coffee < BLACK_WEEK_COFFEE_CAP ? ` · ${caps.coffee}` : ''}</span></div>
+        ${coffeeChoices}` : ''}
+        ${landingMode ? `
+        <div class="bw-other">${isDa ? 'Leder du efter medlemskab eller prøvepas?' : 'Looking for membership or a trial pass?'}
+          <button type="button" data-action="bw-see-all">${isDa ? 'Se alle produkter' : 'See all products'}</button>
+        </div>` : ''}
+      </div>
+    </div>
+  `);
+  // Once the picker is on screen, a render updates it in place. The quantity
+  // controls animate with CSS transitions, and those need the same elements
+  // before and after the change.
+  if (isBlackWeekShopMounted()) {
+    const next = document.createElement('template');
+    next.innerHTML = shopHtml;
+    patchChildren(root, next.content);
+  } else {
+    root.innerHTML = shopHtml;
+  }
+
+  startBlackWeekCountdown();
+  updateBlackWeekStickyBar({
+    totalKr,
+    summary: summaryParts.join(' + '),
+    canContinue,
+  });
+  updateCartSummary();
+  updateCheckoutButton();
+
+  // The first render with cards on screen is the list view. Re-renders of the
+  // same picker (quantity changes, language switches) are not.
+  if (!state.blackWeekListTracked && window.GTM?.trackViewItemList) {
+    const listed = [
+      ...segments.map((seg) => seg.product).filter(Boolean),
+      ...coffeeProducts,
+    ];
+    if (listed.length) {
+      state.blackWeekListTracked = true;
+      try {
+        window.GTM.trackViewItemList(listed.map((p) => blackWeekGa4Item(p)), 'Black Week');
+      } catch (error) {
+        console.warn('[GTM] Error tracking view_item_list:', error);
+      }
+    }
+  }
+}
+
+function syncBlackWeekQuantityUI() {
+  applyBlackWeekSelectionToCartState();
+  const isLanding = state.landingRouteConfig?.componentName === 'LandingBlackWeek';
+  if (isLanding) {
+    renderBlackWeekCategory({ landingMode: true });
+  } else {
+    // Stay on main catalog: keep shop host empty and refresh the promo door only.
+    const bwHost = document.querySelector('[data-category="blackweek"]');
+    if (bwHost) {
+      bwHost.style.display = 'none';
+      const root = bwHost.querySelector('[data-bw-shop-root]');
+      if (root) root.innerHTML = '';
+    }
+    removeBlackWeekStickyBar();
+    document.body.classList.remove('blackweek-flow');
+    renderBlackWeekPromoEntry();
+    updateCartSummary();
+    updateCheckoutButton();
+  }
+}
+
+// A started order holds the cards it was started with. When the buyer changes a
+// quantity, that order is let go and the next checkout starts a new one from
+// the cart as it is then. The total, and what is charged, would otherwise stay
+// with the old order.
+function dropStartedOrderForBlackWeekCart() {
+  if (!state.orderId && !state.fullOrder) return;
+  state.order = null;
+  state.fullOrder = null;
+  state.orderId = null;
+  state.subscriptionAttachedOrderId = null;
+  state.paymentLink = null;
+  state.paymentLinkGenerated = false;
+  try {
+    sessionStorage.removeItem('boulders_checkout_order');
+  } catch (_) {
+    // The stored copy is only read on the way back from the payment page.
+  }
+}
+
+// A Black Week card as a GA4 item: the card kind as the category, 'Black Week'
+// as the list, the BRP name trimmed of its trailing spaces (formatProductForGA4
+// trims again, defensively).
+function blackWeekGa4Item(product, quantity = 1) {
+  return {
+    id: getProductNumericId(product),
+    name: String(product?.name || '').trim(),
+    price: getBlackWeekPriceKr(product),
+    quantity,
+    type: isBlackWeekCoffeeProduct(product) ? 'Kaffekort' : 'Klippekort',
+    item_list_name: 'Black Week',
+  };
+}
+
+// Every + and − on a Black Week card reports the card it added or removed, at
+// the card's own price — not the cart total. The generic add_to_cart in
+// updateCart() is off on this route (it only sees the first time a line
+// appears, and values it at the cart total).
+function trackBlackWeekQtyChange(product, deltaApplied) {
+  if (!product || !deltaApplied || !window.GTM) return;
+  const quantity = Math.abs(deltaApplied);
+  const item = blackWeekGa4Item(product, quantity);
+  const value = item.price * quantity;
+  try {
+    if (deltaApplied > 0) {
+      window.GTM.trackAddToCart([item], value, 'DKK');
+    } else if (window.GTM.trackRemoveFromCart) {
+      window.GTM.trackRemoveFromCart([item], value, 'DKK');
+    }
+  } catch (error) {
+    console.warn('[GTM] Error tracking Black Week quantity change:', error);
+  }
+}
+
+function adjustBlackWeekProductQty(productId, kind, delta) {
+  // The cart is fixed, quantities included, while its order is on the way to
+  // payment (the cart's own renders stop for that time too).
+  if (state.checkoutInProgress) return;
+  const id = getProductNumericId(productId);
+  const step = Number(delta) || 0;
+  if (id == null || !step) return;
+  const resolvedKind = kind === 'coffee' ? 'coffee' : 'punch';
+  const caps = getBlackWeekRemainingCaps();
+  const cap = resolvedKind === 'coffee' ? caps.coffee : caps.punch;
+  const current = blackWeekQtyOf(resolvedKind, id);
+  const roomForThis = Math.max(0, cap - (blackWeekQtyTotal(resolvedKind) - current));
+  const next = Math.max(0, Math.min(roomForThis, current + step));
+  if (step > 0 && next === current) {
+    showToast(
+      resolvedKind === 'coffee'
+        ? (t('blackweek.cap.coffeeExhausted') || 'Coffee card limit reached for this profile.')
+        : (t('blackweek.cap.punchExhausted') || 'Punch card limit reached for this profile.'),
+      'error'
+    );
+    return;
+  }
+  setBlackWeekQty(resolvedKind, id, next);
+  if (resolvedKind === 'punch' && next > 0) state.selectedProductType = 'punch-card';
+  if (next !== current) {
+    dropStartedOrderForBlackWeekCart();
+    const product = (state.blackWeekProducts || []).find((p) => getProductNumericId(p) === id);
+    trackBlackWeekQtyChange(product, next - current);
+  }
+  syncBlackWeekQuantityUI();
+}
+
+function handleBlackWeekSegmentSelect(productId) {
+  const id = getProductNumericId(productId);
+  if (id == null) return;
+  if (blackWeekQtyOf('punch', id) > 0) {
+    setBlackWeekQty('punch', id, 0);
+    syncBlackWeekQuantityUI();
+    return;
+  }
+  adjustBlackWeekProductQty(id, 'punch', 1);
+}
+
+function handleBlackWeekToggleCoffee(productId) {
+  const id = getProductNumericId(productId);
+  if (id == null) return;
+  if (blackWeekQtyOf('coffee', id) > 0) {
+    setBlackWeekQty('coffee', id, 0);
+    syncBlackWeekQuantityUI();
+    return;
+  }
+  adjustBlackWeekProductQty(id, 'coffee', 1);
+}
+
+function adjustBlackWeekQuantity(planId, kind, delta) {
+  const raw = String(planId || '').replace(/^punch-/, '');
+  const id = getProductNumericId(raw);
+  if (id == null) return;
+  adjustBlackWeekProductQty(id, kind === 'coffee' ? 'coffee' : 'punch', delta);
+}
+
+function ensureBlackWeekUpsellModal() {
+  let modal = document.getElementById('blackWeekUpsellModal');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'blackWeekUpsellModal';
+  modal.className = 'bw-upsell';
+  modal.hidden = true;
+  modal.innerHTML = sanitizeHTML(`
+    <div class="bw-upsell-card" role="dialog" aria-modal="true" aria-labelledby="bwUpsellTitle">
+      <h3 id="bwUpsellTitle" data-bw-upsell-title></h3>
+      <p data-bw-upsell-body></p>
+      <div class="bw-upsell-actions">
+        <button type="button" class="bw-upsell-primary" data-action="bw-upsell-add" data-bw-upsell-add></button>
+        <button type="button" class="bw-upsell-secondary" data-action="bw-upsell-skip" data-bw-upsell-skip></button>
+      </div>
+    </div>
+  `);
+  modal.addEventListener('click', (event) => {
+    if (event.target === modal) hideBlackWeekUpsellModal();
+  });
+  document.body.appendChild(modal);
+  return modal;
+}
+
+function hideBlackWeekUpsellModal() {
+  const modal = document.getElementById('blackWeekUpsellModal');
+  if (modal) modal.hidden = true;
+  state.blackWeekUpsellMissing = null;
+}
+
+function showBlackWeekUpsellModal(missing) {
+  const isDa = isDaFallback();
+  const modal = ensureBlackWeekUpsellModal();
+  const products = state.blackWeekProducts || [];
+  const coffee = products.find((p) => isBlackWeekCoffeeProduct(p));
+  const punch = getBlackWeekPunchSegments(products).find((s) => s.product)?.product;
+  const title = modal.querySelector('[data-bw-upsell-title]');
+  const body = modal.querySelector('[data-bw-upsell-body]');
+  const addBtn = modal.querySelector('[data-bw-upsell-add]');
+  const skipBtn = modal.querySelector('[data-bw-upsell-skip]');
+  state.blackWeekUpsellMissing = missing;
+
+  if (missing === 'coffee') {
+    const price = coffee ? formatBlackWeekKr(getBlackWeekPriceKr(coffee)) : '';
+    if (title) title.textContent = isDa ? 'Tilføj kaffekort?' : 'Add a coffee card?';
+    if (body) {
+      body.textContent = isDa
+        ? `Du har kun klippekort i kurven. Kaffekortet koster ${price} og kan købes i samme ordre.`
+        : `Your cart only has a punch card. The coffee card is ${price} and can be added to the same order.`;
+    }
+    if (addBtn) addBtn.textContent = isDa ? 'Tilføj kaffekort' : 'Add coffee card';
+  } else {
+    const price = punch ? formatBlackWeekKr(getBlackWeekPriceKr(punch)) : '';
+    if (title) title.textContent = isDa ? 'Tilføj klippekort?' : 'Add a punch card?';
+    if (body) {
+      body.textContent = isDa
+        ? `Du har kun kaffekort i kurven. Klippekortet starter fra ${price} — 13 klip for prisen af 10.`
+        : `Your cart only has a coffee card. Punch cards start at ${price} — 13 punches for the price of 10.`;
+    }
+    if (addBtn) addBtn.textContent = isDa ? 'Tilføj klippekort' : 'Add punch card';
+  }
+  if (skipBtn) skipBtn.textContent = isDa ? 'Fortsæt uden' : 'Continue without';
+  modal.hidden = false;
+  addBtn?.focus();
+}
+
+function addMissingBlackWeekProduct(missing) {
+  const caps = getBlackWeekRemainingCaps();
+  if (missing === 'coffee') {
+    if (caps.coffee <= 0 || blackWeekQtyTotal('coffee') > 0) return blackWeekQtyTotal('coffee') > 0;
+    const coffee = getBlackWeekCoffeeProducts()[0];
+    if (!coffee) return false;
+    setBlackWeekQty('coffee', getProductNumericId(coffee), 1);
+    return true;
+  }
+  if (caps.punch <= 0 || blackWeekQtyTotal('punch') > 0) return blackWeekQtyTotal('punch') > 0;
+  const preferred = getBlackWeekPunchSegments(state.blackWeekProducts).find((segment) => segment.product)?.product;
+  if (!preferred) return false;
+  setBlackWeekQty('punch', getProductNumericId(preferred), 1);
+  return true;
+}
+
+function handleBlackWeekUpsellAdd() {
+  const missing = state.blackWeekUpsellMissing;
+  hideBlackWeekUpsellModal();
+  if (!missing || !addMissingBlackWeekProduct(missing)) return;
+  syncBlackWeekQuantityUI();
+  // The added card's section may be below the fold (that's why the upsell
+  // exists) — bring it into view so the guest sees what landed in the cart.
+  const section = missing === 'coffee'
+    ? document.querySelector('.bw-title--coffee')
+    : document.querySelector('.bw-title');
+  section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function handleBlackWeekUpsellSkip() {
+  hideBlackWeekUpsellModal();
+  // Re-enter the continue flow (the shown flag prevents a second prompt) so
+  // skipping still gets the review reset and begin_checkout tracking.
+  handleBlackWeekContinue();
+}
+
+function handleBlackWeekReviewBack() {
+  state.blackWeekReview = false;
+  syncBlackWeekQuantityUI();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+// Discount codes are not for Black Week cards and the Black Week cart hides the
+// field. A code from the regular flow would still be sent at checkout, so it is
+// dropped on the way into the cart: an applied one together with the order it
+// sits on (the reset a product change gets), a typed one by clearing the field.
+function dropDiscountCodeForBlackWeekCart() {
+  if (state.discountApplied || state.discountCode) {
+    resetOrderStateForProductChange('black-week-cart');
+  }
+  if (DOM.discountInput?.value) {
+    resetLocalDiscountState();
+    clearDiscountMessage();
+  }
+}
+
+function handleBlackWeekContinue() {
+  dropDiscountCodeForBlackWeekCart();
+  applyBlackWeekSelectionToCartState();
+  const punchQty = Number(state.blackWeekPunchQty) || 0;
+  const coffeeQty = Number(state.blackWeekCoffeeQty) || 0;
+  if (punchQty + coffeeQty < 1) {
+    showToast(t('blackweek.selectRequired') || 'Select a punch card and/or a coffee card to continue.', 'error');
+    return;
+  }
+
+  // The coffee section sits below the fold, so a punch-only cart gets one
+  // chance (per page load) to add the other half of the campaign before
+  // checkout — and the mirror case for coffee-only carts. Declining
+  // continues via the skip handler, which re-enters this function.
+  if (!state.blackWeekUpsellShown) {
+    const caps = getBlackWeekRemainingCaps();
+    let missing = null;
+    if (punchQty > 0 && coffeeQty === 0 && caps.coffee > 0 && getBlackWeekCoffeeProducts()[0]) {
+      missing = 'coffee';
+    } else if (
+      coffeeQty > 0 && punchQty === 0 && caps.punch > 0 &&
+      getBlackWeekPunchSegments(state.blackWeekProducts).some((segment) => segment.product)
+    ) {
+      missing = 'punch';
+    }
+    if (missing) {
+      state.blackWeekUpsellShown = true;
+      showBlackWeekUpsellModal(missing);
+      return;
+    }
+  }
+
+  state.blackWeekReview = false;
+
+  // "Til kassen" is where this flow's checkout begins. The pay button's generic
+  // begin_checkout is off on this route.
+  if (window.GTM?.trackBeginCheckout) {
+    const items = getBlackWeekCartRows()
+      .filter((row) => row.quantity > 0)
+      .map((row) => {
+        const product = (state.blackWeekProducts || []).find((p) => getProductNumericId(p) === row.id);
+        return product ? blackWeekGa4Item(product, row.quantity) : null;
+      })
+      .filter(Boolean);
+    if (items.length) {
+      try {
+        const value = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+        window.GTM.trackBeginCheckout(items, value, 'DKK');
+      } catch (error) {
+        console.warn('[GTM] Error tracking begin_checkout:', error);
+      }
+    }
+  }
+
+  nextStep();
+}
+
+function handleBlackWeekChangeGym() {
+  state.blackWeekReview = false;
+  state.currentStep = 1;
+  if (typeof showStep === 'function') showStep(1);
+  if (typeof updateStepIndicator === 'function') updateStepIndicator();
+  if (typeof updateNavigationButtons === 'function') updateNavigationButtons();
+  if (typeof updateMainSubtitle === 'function') updateMainSubtitle();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function buildBlackWeekPath(pathname) {
+  const params = new URLSearchParams(window.location.search);
+  const qs = params.toString();
+  return `${pathname}${qs ? `?${qs}` : ''}`;
+}
+
+function navigateBlackWeekSurface(pathname) {
+  const nextPath = normalizePathname(pathname);
+  const url = buildBlackWeekPath(nextPath === '/' ? '/' : nextPath);
+  try {
+    window.history.pushState({ blackWeekNav: true }, '', url);
+  } catch (_) {
+    window.location.assign(url);
+    return;
+  }
+  state.landingRouteConfig = resolveLandingRouteConfig(nextPath);
+  applyLandingRouteMarker(state.landingRouteConfig);
+  if (typeof applyRouteIndexingPolicy === 'function') {
+    applyRouteIndexingPolicy(nextPath);
+  }
+  document.body.classList.toggle(
+    'blackweek-flow',
+    state.landingRouteConfig?.componentName === 'LandingBlackWeek'
+  );
+  if (!state.landingRouteConfig) {
+    removeBlackWeekStickyBar();
+    document.body.classList.remove('blackweek-flow');
+  }
+  renderBlackWeekHeaderBar();
+  if (state.selectedBusinessUnit) {
+    renderProductsFromAPI({ force: true });
+  }
+  // The Black Week checkout draws the cart its own way (renderBlackWeekCartRows),
+  // so the cart is redrawn for the surface that is now showing.
+  updateCartSummary();
+  if (typeof updateMainSubtitle === 'function') updateMainSubtitle();
+  if (typeof updateStepIndicator === 'function') updateStepIndicator();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function openBlackWeekStorefront() {
+  // Prefer in-app navigation so gym selection survives; fall back to hard nav.
+  if (!isBlackWeekWindowOpen()) {
+    showToast(t('blackweek.closed') || 'Black Week is not open right now.', 'error');
+    return;
+  }
+  navigateBlackWeekSurface('/black-week');
+  // If pushState render somehow left us without the shop, hard-navigate.
+  requestAnimationFrame(() => {
+    if (!isBlackWeekShopMounted() && isBlackWeekWindowOpen()) {
+      window.location.assign(buildBlackWeekPath('/black-week'));
+    }
+  });
+}
+
+function handleBlackWeekSeeAllProducts() {
+  navigateBlackWeekSurface('/');
+}
+
+function blackWeekHeaderMode(step = state.currentStep) {
+  if (!isBlackWeekWindowOpen() || isPasswordResetRoute()) return 'hidden';
+  const stepNumber = Number(step) || 1;
+  if (stepNumber >= TOTAL_STEPS) return 'hidden';
+  const landing = state.landingRouteConfig || resolveLandingRouteConfig();
+  if (landing?.componentName === 'LandingBlackWeek') return 'countdown';
+  if (landing) return 'hidden';
+  if (stepNumber >= 4) return 'hidden';
+  return 'cta';
+}
+
+function syncBlackWeekHeaderOffset() {
+  const slot = document.getElementById('blackWeekHeaderBar');
+  const height = slot && !slot.hidden ? Math.round(slot.getBoundingClientRect().height) : 0;
+  document.documentElement.style.setProperty('--bw-bar-height', `${height}px`);
+}
+
+function renderBlackWeekHeaderBar(step = state.currentStep) {
+  const slot = document.getElementById('blackWeekHeaderBar');
+  if (!slot) return;
+  const mode = blackWeekHeaderMode(step);
+  if (mode === 'hidden') {
+    slot.hidden = true;
+    slot.innerHTML = '';
+    syncBlackWeekHeaderOffset();
+    if (!document.querySelector('[data-bw-countdown]')) stopBlackWeekCountdown();
+    return;
+  }
+  const isDa = isDaFallback();
+  const endsLabel = isDa ? 'Slutter om' : 'Ends in';
+  const time = formatBlackWeekCountdown();
+  const count = `<span class="bw-header-count">${endsLabel}<br><em data-bw-countdown>${time}</em></span>`;
+  const word = 'BLACK <i>WEEK</i>';
+  if (mode === 'cta') {
+    const cta = isDa ? 'Se tilbuddet' : 'See the offer';
+    slot.innerHTML = sanitizeHTML(
+      `<button type="button" class="bw-header-bar" data-action="bw-open-storefront"><b>${word}</b><span class="bw-header-meta">${count}<span class="bw-header-cta">${cta}</span></span></button>`
+    );
+  } else {
+    slot.innerHTML = sanitizeHTML(
+      `<div class="bw-header-bar"><b>${word}</b>${count}</div>`
+    );
+  }
+  slot.hidden = false;
+  syncBlackWeekHeaderOffset();
+  startBlackWeekCountdown();
+}
+
+function renderBlackWeekPromoEntry() {
+  const promo = document.getElementById('blackWeekPromo');
+  if (promo) {
+    promo.hidden = true;
+    promo.innerHTML = '';
+  }
+  renderBlackWeekHeaderBar();
 }
 
 function renderProductsFromAPI({ force = false } = {}) {
@@ -4867,6 +6688,9 @@ function renderProductsFromAPI({ force = false } = {}) {
       : (hasDiscountedPlanPrice ? formatPriceHalfKrone(roundToHalfKrone(productOriginalPriceDKK)) : '');
     const effectiveDisplayPrice = isFirstMonthCampaignPricing ? campaignIntroPriceDisplay : (price > 0 ? formatPriceHalfKrone(roundToHalfKrone(price)) : 'FREE');
     const showPriceUnit = isFirstMonthCampaignPricing || price > 0;
+    const planDiscountPercent = hasDiscountedPlanPrice
+      ? Math.round((1 - (price / productOriginalPriceDKK)) * 100)
+      : 0;
     
     // Get description - use externalDescription if available, otherwise fall back to description
     // Do not show product number as fallback
@@ -4906,6 +6730,9 @@ function renderProductsFromAPI({ force = false } = {}) {
             ${showPriceUnit ? `<span class="price-unit">${priceUnit}</span>` : ''}
             ${originalPriceDisplay
               ? `<span class="price-original">${originalPriceDisplay} ${priceUnit}</span>`
+              : ''}
+            ${planDiscountPercent > 0
+              ? `<span class="price-discount-badge">-${planDiscountPercent}%</span>`
               : ''}
           </div>
           ${descriptionHtml ? `<div class="plan-description">${descriptionHtml}</div>` : ''}
@@ -5060,6 +6887,9 @@ function renderProductsFromAPI({ force = false } = {}) {
     if (activeLandingRoute?.componentName === 'LandingFirstMonthFree') {
       return document.querySelector('[data-category="campaign"] .plans-list');
     }
+    if (activeLandingRoute?.componentName === 'Landing15DayPass') {
+      return document.querySelector('[data-category="15daypass"] .plans-list');
+    }
     return document.querySelector('[data-category="membership"] .plans-list');
   };
   const hideNonLandingCategories = () => {
@@ -5071,9 +6901,13 @@ function renderProductsFromAPI({ force = false } = {}) {
       ? ensureFreeTrialCategoryItem()
       : activeLandingRoute?.componentName === 'LandingFirstClimb'
         ? ensureFirstClimbCategoryItem()
-        : activeLandingRoute?.componentName === 'LandingFirstMonthFree'
-          ? document.querySelector('[data-category="campaign"]')
-          : document.querySelector('[data-category="membership"]');
+        : activeLandingRoute?.componentName === 'LandingBlackWeek'
+          ? document.querySelector('[data-category="blackweek"]')
+          : activeLandingRoute?.componentName === 'LandingFirstMonthFree'
+            ? document.querySelector('[data-category="campaign"]')
+            : activeLandingRoute?.componentName === 'Landing15DayPass'
+              ? document.querySelector('[data-category="15daypass"]')
+              : document.querySelector('[data-category="membership"]');
     if (targetCategory) {
       targetCategory.style.display = '';
       targetCategory.classList.add('expanded', 'selected');
@@ -5127,6 +6961,21 @@ function renderProductsFromAPI({ force = false } = {}) {
     renderLandingCards((products || []).slice(0, 1));
     devLog('[Landing Route] Rendering LandingFirstClimb');
   };
+  const Landing15DayPass = (products) => {
+    hideNonLandingCategories();
+    renderLandingCards((products || []).slice(0, 1));
+    devLog('[Landing Route] Rendering Landing15DayPass');
+  };
+  const LandingBlackWeek = () => {
+    hideNonLandingCategories();
+    renderBlackWeekPromoEntry(); // ensures main-catalog promo stays hidden on this route
+    // Prefer products already split into state.blackWeekProducts; fall back to landing matches.
+    if (!Array.isArray(state.blackWeekProducts) || state.blackWeekProducts.length === 0) {
+      state.blackWeekProducts = (landingMatchedProducts || []).filter((p) => isBlackWeekProduct(p));
+    }
+    renderBlackWeekCategory({ landingMode: true });
+    devLog('[Landing Route] Rendering LandingBlackWeek');
+  };
   if (shouldRenderLandingRoute) {
     if (activeLandingRoute.componentName === 'LandingFreeTrial') {
       LandingFreeTrial(landingMatchedProducts);
@@ -5134,6 +6983,10 @@ function renderProductsFromAPI({ force = false } = {}) {
       LandingFirstMonthFree(landingMatchedProducts);
     } else if (activeLandingRoute.componentName === 'LandingFirstClimb') {
       LandingFirstClimb(landingMatchedProducts);
+    } else if (activeLandingRoute.componentName === 'Landing15DayPass') {
+      Landing15DayPass(landingMatchedProducts);
+    } else if (activeLandingRoute.componentName === 'LandingBlackWeek') {
+      LandingBlackWeek();
     } else {
       devWarn('[Landing Route] Unknown component name:', activeLandingRoute.componentName);
     }
@@ -5152,6 +7005,12 @@ function renderProductsFromAPI({ force = false } = {}) {
   }
   const categoryItems = document.querySelectorAll('.category-item');
   categoryItems.forEach((item) => {
+    // Keep Black Week hidden until renderBlackWeekCategory decides to show it.
+    if (item.dataset.category === 'blackweek') {
+      item.style.display = 'none';
+      item.dataset.landingLocked = '';
+      return;
+    }
     item.style.display = '';
     item.dataset.landingLocked = '';
   });
@@ -5283,6 +7142,17 @@ function renderProductsFromAPI({ force = false } = {}) {
       if (messageP) messageP.textContent = t('message.noProducts.punchcard');
     }
   }
+
+  // Main catalog: promo door only (full shop lives on /black-week)
+  const bwHost = document.querySelector('[data-category="blackweek"]');
+  if (bwHost) {
+    bwHost.style.display = 'none';
+    const root = bwHost.querySelector('[data-bw-shop-root]');
+    if (root) root.innerHTML = '';
+  }
+  removeBlackWeekStickyBar();
+  document.body.classList.remove('blackweek-flow');
+  renderBlackWeekPromoEntry();
   
   // Re-setup event listeners and translations in one batched frame to avoid visible double-render.
   scheduleAccessStepRebind();
@@ -5319,6 +7189,33 @@ async function loadSubscriptionAdditions(productId) {
 let userLocation = null;
 let gymsWithDistances = [];
 
+// Placeholder rows while the first gym list is on its way. One row per baked-in
+// gym, so the page below the list stays where it is when the real rows arrive.
+// Only fills an empty list: later reloads (language switch, distance sort) keep
+// the gyms that are already on screen.
+function renderGymListSkeleton() {
+  const gymList = document.querySelector('.gym-list');
+  if (!gymList || gymList.children.length > 0) return;
+  const row = `
+    <div class="gym-skeleton" aria-hidden="true">
+      <div class="gym-info">
+        <div class="gym-name"><span class="skeleton skeleton--md"></span></div>
+        <div class="gym-details">
+          <div class="gym-address">
+            <div class="gym-address-street"><span class="skeleton skeleton--md"></span></div>
+            <div class="gym-address-postal-city"><span class="skeleton skeleton--sm"></span></div>
+          </div>
+        </div>
+      </div>
+      <div class="check-circle"></div>
+    </div>`;
+  gymList.innerHTML = sanitizeHTML(
+    `<span class="visually-hidden">${t('modal.loading')}</span>${row.repeat(BUSINESS_UNITS_FALLBACK.length)}`
+  );
+  // An earlier failed load may have left its message under the list.
+  document.getElementById('noResults')?.classList.add('hidden');
+}
+
 // Load gyms from API and update UI
 async function loadGymsFromAPI({ forceNetwork = false } = {}) {
   const now = Date.now();
@@ -5351,6 +7248,7 @@ async function loadGymsFromAPI({ forceNetwork = false } = {}) {
       clearTimeout(gymLoadRetryTimeoutId);
       gymLoadRetryTimeoutId = null;
     }
+    renderGymListSkeleton();
     const response = await businessUnitsAPI.getBusinessUnits({ forceNetwork });
     
     // Handle different response formats - could be array or object with data property
@@ -5369,6 +7267,9 @@ async function loadGymsFromAPI({ forceNetwork = false } = {}) {
     
     // Clear existing gym list
     const gymList = document.querySelector('.gym-list');
+    // Placeholder rows already hold the list's place, so the gyms that replace
+    // them appear in place rather than fading in over a list that just emptied.
+    const replacingSkeleton = Boolean(gymList?.querySelector('.gym-skeleton'));
     if (gymList) {
       gymList.innerHTML = '';
     }
@@ -5477,7 +7378,7 @@ async function loadGymsFromAPI({ forceNetwork = false } = {}) {
         if (existingData && existingData.oldIndex !== i) {
           // Item moved - add animation class
           gymItem.classList.add('reordering');
-        } else if (!existingData) {
+        } else if (!existingData && !replacingSkeleton) {
           // New item - fade in with staggered delay
           gymItem.classList.add('fade-in');
           gymItem.style.animationDelay = `${i * 0.05}s`;
@@ -5985,6 +7886,11 @@ const SUPPORTED_LANGUAGES = {
 
 const DEFAULT_LANGUAGE = 'da-DK';
 
+/** 'da-DK' -> 'da'. Defaults to the active UI language. */
+function getShortLanguageCode(language = state.language || DEFAULT_LANGUAGE) {
+  return String(language).split('-')[0];
+}
+
 function getStoredLanguage() {
   try {
     const stored = localStorage.getItem('selectedLanguage');
@@ -6040,12 +7946,25 @@ const state = {
   landingRouteConfig: null, // Active landing route config for path-specific product surfacing
   membershipDeeplinkApplied: false, // /fitness or /single-gym cart deeplink already ran
   landingMatchedProducts: [], // Products matched by active landing route label
-  firstclimbGuardPromise: null, // Resolves when /99kr eligibility check completes (blocks navigation until done)
+  blackWeekProducts: [], // Black Week value cards (punch + coffee) when window is open
+  blackWeekPunchProductId: null,
+  blackWeekPunchQty: 0,
+  blackWeekPunchQtys: {},
+  blackWeekCoffeeProductId: null,
+  blackWeekCoffeeQty: 0,
+  blackWeekCoffeeQtys: {},
+  blackWeekRestoredCart: null, // Value card lines restored after a failed payment, until adoptRestoredBlackWeekCart() has put them in the maps above
+  blackWeekListTracked: false, // view_item_list fired for this page load
+  blackWeekReview: false,
+  blackWeekOwnedPunchCount: 0,
+  blackWeekOwnedCoffeeCount: 0,
+  landingGuardPromise: null, // Resolves when a guarded landing route's eligibility check completes (blocks navigation until done)
   isPaymentReturnFlow: false, // True when this page load is a return from the payment provider / success render — skips only the automatic /99kr eligibility check on load (the just-bought product would otherwise misfire the blocker on the confirmation page). Checkout-time guards are unaffected.
   currentAuthMode: null, // Track current auth mode (login/create)
   membershipPlanId: null,
   valueCardQuantities: new Map(),
   addonIds: new Set(),
+  boostCoffeeQtys: {}, // Black Week boost modal: coffee card quantities keyed by product id (separate from blackWeekCoffeeQtys so the /black-week cart branch never fires)
   totals: {
     cartTotal: 0,
     membershipMonthly: 0,
@@ -6126,6 +8045,8 @@ const state = {
   orderAlignFailed: false,
   lastReferralLinkGeneratedEventKey: null,
   checkoutConfirmAccepted: false,
+  activationDateTouched: false, // True once the user explicitly confirmed a start date from the cart's change-date modal
+  landingGuardFallback: null, // { requested: true, productId? } — set when the blocked user chose the standard-price pass
   checkoutConfirmPreviousFocus: null,
   checkoutConfirmPendingAfterEdit: false,
   // Test mode for success page
@@ -6305,7 +8226,7 @@ async function syncAuthenticatedCustomerState(username = null, email = null) {
       // Refresh UI after loading profile to show all fields
       refreshLoginUI();
     } catch (profileError) {
-      if (isLocalDevHost() && isRateLimitError(profileError)) {
+      if (isLocalDevHost() && isRateLimitLikeError(profileError)) {
         const retryMs = getRetryDelayFromError(profileError);
         customerSyncCooldownUntil = Date.now() + retryMs;
         console.warn(`[Auth] Customer profile request rate limited. Cooling down for ${Math.ceil(retryMs / 1000)}s`);
@@ -6843,28 +8764,38 @@ function populateBoostModal() {
     }
   }
   
+  // Black Week mode: the modal is a coffee-card upsell with its own copy,
+  // pricing (-50% vs was-price) and a quantity stepper capped at 5.
+  const bwMode = !BOOST_MODAL_ENABLED && isBlackWeekBoostUpsellActive();
+
   // Update title for boost modal
   if (title) {
-    title.textContent = t('addons.modal.boost.title');
+    title.textContent = bwMode ? t('blackweek.boost.title') : t('addons.modal.boost.title');
   }
-  
+  const hintEl = addonsModal.querySelector('.addons-hint');
+  if (hintEl) {
+    hintEl.textContent = bwMode ? t('blackweek.boost.hint') : t('addons.modal.hint');
+  }
+
   grid.innerHTML = '';
-  
+
   // Use products with "boostProduct" label.
   // If duplicate products share the same display name (e.g. two "Kaffekort"),
-  // keep only the cheapest one.
-  const boostProducts = state.boostProducts || [];
+  // keep only the cheapest one. Black Week renders every coffee card as-is.
+  const boostProducts = bwMode ? getBlackWeekCoffeeProducts() : (state.boostProducts || []);
   const boostProductsByName = new Map();
-  boostProducts.forEach((product) => {
-    const displayName = (product?.name || '').trim();
-    const key = displayName.toLowerCase();
-    if (!key) return;
-    const price = roundToHalfKrone(getAddonPrice(product));
-    const existing = boostProductsByName.get(key);
-    if (!existing || price < existing.price) {
-      boostProductsByName.set(key, { product, price });
-    }
-  });
+  if (!bwMode) {
+    boostProducts.forEach((product) => {
+      const displayName = (product?.name || '').trim();
+      const key = displayName.toLowerCase();
+      if (!key) return;
+      const price = roundToHalfKrone(getAddonPrice(product));
+      const existing = boostProductsByName.get(key);
+      if (!existing || price < existing.price) {
+        boostProductsByName.set(key, { product, price });
+      }
+    });
+  }
   const boostProductsToRender = boostProductsByName.size > 0
     ? Array.from(boostProductsByName.values()).map((entry) => entry.product)
     : boostProducts;
@@ -6958,8 +8889,17 @@ function populateBoostModal() {
     const descriptionEl = card.querySelector('[data-element="description"]');
     const featuresEl = card.querySelector('[data-element="features"]');
     
-    if (nameEl) nameEl.textContent = product.name || 'Boost Product';
-    
+    if (nameEl) {
+      nameEl.textContent = product.name || 'Boost Product';
+      // Black Week: -50% badge next to the title (instead of the price banner)
+      if (bwMode && getBlackWeekWasPriceKr(product) > getBlackWeekPriceKr(product)) {
+        const pill = document.createElement('span');
+        pill.className = 'bw-boost-pill';
+        pill.textContent = '-50%';
+        nameEl.appendChild(pill);
+      }
+    }
+
     // Extract and display product image
     if (imageEl) {
       let imageUrl = null;
@@ -7027,7 +8967,8 @@ function populateBoostModal() {
       }
       
       // Display media banner text above price (used as original-price fallback too).
-      const productBannerText = getAddonMediaBannerText(product);
+      // Black Week puts the -50% badge next to the title instead.
+      const productBannerText = bwMode ? '' : getAddonMediaBannerText(product);
       if (priceBannerEl && productBannerText) {
         priceBannerEl.textContent = productBannerText;
         priceBannerEl.style.display = '';
@@ -7063,9 +9004,15 @@ function populateBoostModal() {
     });
     
     if (originalPriceEl) {
-      originalPriceEl.style.display = 'none';
+      const bwWasPrice = bwMode ? getBlackWeekWasPriceKr(product) : 0;
+      if (bwMode && bwWasPrice > price) {
+        originalPriceEl.textContent = formatPriceHalfKrone(bwWasPrice) + ' kr';
+        originalPriceEl.style.display = '';
+      } else {
+        originalPriceEl.style.display = 'none';
+      }
     }
-    
+
     if (discountedPriceEl) {
       // Always show price, including "0 kr" for free items
       discountedPriceEl.textContent = formatPriceHalfKrone(roundToHalfKrone(price));
@@ -7130,7 +9077,71 @@ function populateBoostModal() {
         card.classList.add('selected');
       }
     }
-    
+
+    // Black Week: quantity stepper (0..cap) next to the add-to-cart button.
+    if (bwMode && addToCartBtn) {
+      const actionsRow = card.querySelector('.addon-card-actions-row');
+      if (actionsRow) {
+        const qtyWrap = document.createElement('div');
+        qtyWrap.className = 'quantity-controls boost-qty-controls';
+        const minusBtn = document.createElement('button');
+        minusBtn.type = 'button';
+        minusBtn.className = 'quantity-btn';
+        minusBtn.textContent = '−';
+        minusBtn.setAttribute('aria-label', t('blackweek.boost.decrease') || 'Decrease quantity');
+        const valueEl = document.createElement('span');
+        valueEl.className = 'quantity-value boost-qty-value';
+        const plusBtn = document.createElement('button');
+        plusBtn.type = 'button';
+        plusBtn.className = 'quantity-btn';
+        plusBtn.textContent = '+';
+        plusBtn.setAttribute('aria-label', t('blackweek.boost.increase') || 'Increase quantity');
+        qtyWrap.appendChild(minusBtn);
+        qtyWrap.appendChild(valueEl);
+        qtyWrap.appendChild(plusBtn);
+        actionsRow.appendChild(qtyWrap);
+
+        const refreshQtyUI = () => {
+          const qty = getBoostCoffeeQty(product.id);
+          const isSelected = qty > 0;
+          valueEl.textContent = String(qty);
+          minusBtn.disabled = qty <= 0;
+          plusBtn.disabled = qty >= getBoostCoffeeQtyCap();
+          card.classList.toggle('selected', isSelected);
+          addToCartBtn.textContent = isSelected ? t('button.added') : t('button.addToCart');
+          addToCartBtn.setAttribute('data-i18n-key', isSelected ? 'button.added' : 'button.addToCart');
+        };
+        // toggleAddon() refreshes the stepper through this hook after button/card toggles.
+        card._bwRefreshQty = refreshQtyUI;
+
+        qtyWrap.addEventListener('click', (e) => e.stopPropagation());
+        minusBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setBoostCoffeeQty(product.id, getBoostCoffeeQty(product.id) - 1);
+          refreshQtyUI();
+          updateCartSummary();
+          updateAddonActionButton();
+          updateCheckoutButton();
+        });
+        plusBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const current = getBoostCoffeeQty(product.id);
+          if (current >= getBoostCoffeeQtyCap()) {
+            showToast(t('blackweek.cap.coffeeExhausted'), 'info');
+            return;
+          }
+          setBoostCoffeeQty(product.id, current + 1);
+          refreshQtyUI();
+          updateCartSummary();
+          updateAddonActionButton();
+          updateCheckoutButton();
+        });
+        refreshQtyUI();
+      }
+    }
+
     // Main row click toggles add to cart (expand button and thumbnail have their own handlers)
     card.style.cursor = 'pointer';
     const mainRow = card.querySelector('.addon-card-main');
@@ -7159,17 +9170,83 @@ const BOOST_MODAL_OPEN_DELAY_MS = 50;
 // Temporary kill switch. Set to true to offer the boost upsell modal again.
 const BOOST_MODAL_ENABLED = false;
 
+const BLACK_WEEK_BOOST_PROMPTED_KEY = 'boulders_bw_boost_prompted';
+
+// Black Week repurposes the boost modal as a coffee-card upsell, independent of
+// the label-based boost flow (which stays behind BOOST_MODAL_ENABLED).
+function isBlackWeekBoostUpsellActive() {
+  return isBlackWeekWindowOpen()
+    && !isBlackWeekRoute()
+    && getBlackWeekCoffeeProducts().length > 0
+    && getBlackWeekRemainingCaps().coffee > 0;
+}
+
+function getBoostCoffeeQty(productId) {
+  const id = getProductNumericId(productId);
+  if (id == null) return 0;
+  const map = state.boostCoffeeQtys;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) {
+    state.boostCoffeeQtys = {};
+    return 0;
+  }
+  return Math.max(0, Number(map[String(id)]) || 0);
+}
+
+function getBoostCoffeeQtyCap() {
+  return Math.min(BLACK_WEEK_COFFEE_CAP, getBlackWeekRemainingCaps().coffee);
+}
+
+// Clamps to 0..cap and keeps state.addonIds in sync (qty >= 1 ⇔ selected).
+function setBoostCoffeeQty(productId, qty) {
+  const id = getProductNumericId(productId);
+  if (id == null) return 0;
+  if (!state.boostCoffeeQtys || typeof state.boostCoffeeQtys !== 'object' || Array.isArray(state.boostCoffeeQtys)) {
+    state.boostCoffeeQtys = {};
+  }
+  const next = Math.max(0, Math.min(getBoostCoffeeQtyCap(), Math.floor(Number(qty) || 0)));
+  if (next <= 0) {
+    delete state.boostCoffeeQtys[String(id)];
+    state.addonIds.delete(id);
+    state.addonIds.delete(String(id));
+  } else {
+    state.boostCoffeeQtys[String(id)] = next;
+    if (!state.addonIds.has(id) && !state.addonIds.has(String(id))) {
+      state.addonIds.add(id);
+    }
+  }
+  return next;
+}
+
+// Returns true when the Black Week coffee upsell modal was opened (caller then
+// skips its own auto-advance; the modal's continue/skip drives the flow).
+function maybeShowBlackWeekBoostUpsell() {
+  if (!isBlackWeekBoostUpsellActive()) return false;
+  try {
+    if (sessionStorage.getItem(BLACK_WEEK_BOOST_PROMPTED_KEY) === '1') return false;
+    sessionStorage.setItem(BLACK_WEEK_BOOST_PROMPTED_KEY, '1');
+  } catch (_) {
+    // sessionStorage unavailable: still show, just without the once-per-session guard
+  }
+  state.boostProducts = getBlackWeekCoffeeProducts();
+  setTimeout(() => {
+    showBoostModal({ productsPreloaded: true });
+  }, BOOST_MODAL_OPEN_DELAY_MS);
+  return true;
+}
+
 // Show boost modal (uses same modal infrastructure as addons)
 async function showBoostModal(options = {}) {
-  if (!BOOST_MODAL_ENABLED) return;
+  if (!BOOST_MODAL_ENABLED && !isBlackWeekBoostUpsellActive()
+    && !hasBoostLabel(resolveSelectedAccessProduct())) return;
   ensureAddonsModal();
   
   // Ensure products are loaded first
-  const hasAnyProducts = (state.allRawProducts?.length || 0) > 0 || 
-                         (state.subscriptions?.length || 0) > 0 || 
+  const hasAnyProducts = (state.allRawProducts?.length || 0) > 0 ||
+                         (state.subscriptions?.length || 0) > 0 ||
                          (state.campaignSubscriptions?.length || 0) > 0 ||
                          (state.dayPassSubscriptions?.length || 0) > 0 ||
-                         (state.valueCards?.length || 0) > 0;
+                         (state.valueCards?.length || 0) > 0 ||
+                         (state.blackWeekProducts?.length || 0) > 0;
   
   if (!hasAnyProducts) {
     console.warn('[Boost Modal] No products loaded yet. Waiting for products to load...');
@@ -7184,10 +9261,29 @@ async function showBoostModal(options = {}) {
   }
   
   // If products were already loaded for the current selection, skip duplicate reload.
-  if (!options.productsPreloaded) {
+  // Black Week mode sources coffee products directly; no label-based load needed.
+  if (!options.productsPreloaded && !isBlackWeekBoostUpsellActive()) {
     await loadBoostProducts(resolveSelectedAccessProduct());
   }
-  
+
+  // Campaign plans bundle a free (0 kr) boost product — start it selected so
+  // closing or skipping the modal still keeps the gift in the cart.
+  if (!isBlackWeekBoostUpsellActive()) {
+    let preselected = false;
+    (state.boostProducts || []).forEach((product) => {
+      const id = product?.id;
+      if (id == null || getAddonPrice(product) > 0) return;
+      if (!state.addonIds.has(id) && !state.addonIds.has(String(id))) {
+        state.addonIds.add(id);
+        preselected = true;
+      }
+    });
+    if (preselected) {
+      updateCartSummary();
+      updateCheckoutButton();
+    }
+  }
+
   // Show modal first so sheet container is in layout (CSS: flex centering, no inline position)
   addonsModal.style.display = 'flex';
   addonsModal.style.alignItems = 'center';
@@ -7227,7 +9323,11 @@ async function showBoostModal(options = {}) {
 }
 
 function prewarmBoostModalResources() {
-  if (!BOOST_MODAL_ENABLED) return;
+  if (!BOOST_MODAL_ENABLED) {
+    // Black Week coffee upsell only needs the modal DOM; products are already loaded.
+    if (isBlackWeekBoostUpsellActive()) ensureAddonsModal();
+    return;
+  }
   // Precreate modal DOM upfront to avoid first-open construction cost.
   ensureAddonsModal();
 
@@ -7282,10 +9382,13 @@ function resolveSelectedAccessProduct() {
   return productPools.find((product) => String(product?.id) === selectedId) || null;
 }
 
-// Check if a product should trigger boost modal ("boost" or "boostCampaign")
+// Check if a product should trigger boost modal ("boost" or "boostCampaign").
+// boostCampaign plans bypass the kill switch: the campaign bundles a free
+// boost product that must be offered (and preselected) at plan selection.
 function hasBoostLabel(product) {
+  if (hasProductLabel(product, 'boostcampaign')) return true;
   if (!BOOST_MODAL_ENABLED) return false;
-  return hasProductLabel(product, 'boost') || hasProductLabel(product, 'boostcampaign');
+  return hasProductLabel(product, 'boost');
 }
 
 function has15DayPassLabel(product) {
@@ -7452,7 +9555,7 @@ function applyConditionalSteps() {
     }
   }
 
-  // 1b) /99kr (firstclimb): the Access step is skipped, so hide it in the indicator too.
+  // 1b) Single-product landing flows: the Access step is skipped, so hide it in the indicator too.
   //     This collapses the indicator to Home Gym → Send.
   const accessStep = Array.from(document.querySelectorAll('.step .step-label'))
     .find((label) => {
@@ -7460,7 +9563,7 @@ function applyConditionalSteps() {
       return k === 'step.access';
     })?.closest('.step');
   if (accessStep) {
-    if (isFirstClimbRoute()) {
+    if (isAutoSelectLandingRoute()) {
       accessStep.classList.add('hidden');
       const prevConnector = accessStep.previousElementSibling;
       if (prevConnector && prevConnector.classList.contains('step-connector')) {
@@ -7496,7 +9599,17 @@ function init() {
     document.body.classList.add('password-reset-route');
     initLanguageSwitcher();
     initPasswordResetPage();
+    renderBlackWeekHeaderBar();
     hideLoadingOverlay();
+    return;
+  }
+  // Outside the Black Week window, /black-week redirects to home (unless
+  // forceBlackWeek=1). Payment returns are exempt: a buyer whose provider
+  // roundtrip crosses the window's end — or anyone reopening a receipt link
+  // later — must still reach the confirmation; replace('/') drops the query
+  // string and would strand a paid order.
+  if (isBlackWeekRoute() && !isBlackWeekWindowOpen() && !isPaymentReturnPage()) {
+    window.location.replace('/');
     return;
   }
   state.landingRouteConfig = resolveLandingRouteConfig(window.location.pathname);
@@ -7512,18 +9625,19 @@ function init() {
   // collapsed to the one category the route actually offers. The route is known
   // synchronously from the URL, so nothing needs to wait for the network.
   applyLandingRouteMarker();
+  renderBlackWeekHeaderBar();
 
-  // firstclimb: block navigation/checkout until eligibility is verified for
-  // authenticated arrivals. Non-authenticated users get a no-op promise; checkout
-  // re-runs the guard once a customer id exists.
-  if (state.landingRouteConfig?.componentName === 'LandingFirstClimb') {
+  // Guarded landing routes (/99kr, /15dage): block navigation/checkout until
+  // eligibility is verified for authenticated arrivals. Non-authenticated users
+  // get a no-op promise; checkout re-runs the guard once a customer id exists.
+  if (state.landingRouteConfig?.guard) {
     // Skip only the *automatic* eligibility check when this load is a
     // payment-return / success render: the customer now owns the product they
     // just bought, so an auto-run guard would false-block them on the
     // confirmation page. The real checkout-time guards still run on normal
     // loads, so this does not open a URL-param bypass of checkout eligibility.
-    state.firstclimbGuardPromise = (isUserAuthenticated() && !state.isPaymentReturnFlow)
-      ? runFirstclimbGuard('init')
+    state.landingGuardPromise = (isUserAuthenticated() && !state.isPaymentReturnFlow)
+      ? runLandingGuard('init')
       : Promise.resolve({ blocked: false });
   }
 
@@ -7531,6 +9645,43 @@ function init() {
   if (state.landingRouteConfig?.componentName === 'LandingFirstClimb') {
     try { document.body.classList.add('firstclimb-flow'); } catch (_) {}
   }
+  if (state.landingRouteConfig?.componentName === 'LandingBlackWeek') {
+    try { document.body.classList.add('blackweek-flow'); } catch (_) {}
+  }
+
+  // Keep Black Week landing ↔ main catalog promo in sync with browser back/forward.
+  window.addEventListener('popstate', () => {
+    if (isPasswordResetRoute()) return;
+    if (isBlackWeekRoute() && !isBlackWeekWindowOpen() && !isPaymentReturnPage()) {
+      window.location.replace('/');
+      return;
+    }
+    state.landingRouteConfig = resolveLandingRouteConfig(window.location.pathname);
+    // Route changed: a guard verdict (or fallback swap) from the previous
+    // surface must not carry over. Identity-point guards re-run fresh anyway;
+    // this keeps the cached promise from answering for the wrong route.
+    state.landingGuardFallback = null;
+    state.landingGuardPromise = null;
+    applyLandingRouteMarker(state.landingRouteConfig);
+    if (typeof applyRouteIndexingPolicy === 'function') {
+      applyRouteIndexingPolicy(window.location.pathname);
+    }
+    document.body.classList.toggle(
+      'blackweek-flow',
+      state.landingRouteConfig?.componentName === 'LandingBlackWeek'
+    );
+    if (!state.landingRouteConfig) {
+      removeBlackWeekStickyBar();
+      document.body.classList.remove('blackweek-flow');
+    }
+    renderBlackWeekHeaderBar();
+    if (state.selectedBusinessUnit) {
+      renderProductsFromAPI({ force: true });
+    }
+    // Same as navigateBlackWeekSurface(): the cart follows the surface.
+    updateCartSummary();
+    if (typeof updateMainSubtitle === 'function') updateMainSubtitle();
+  });
 
   // Capture ?ref=<recruiter customer ID> early so it's stored before any
   // signup steps run. Persists in localStorage with a 30-day TTL; later
@@ -7539,7 +9690,7 @@ function init() {
 
   // Initialize email tracking from localStorage
   try {
-    const storedEmails = JSON.parse(localStorage.getItem('boulders_created_emails') || '[]');
+    const storedEmails = JSON.parse(localStorage.getItem(CREATED_EMAILS_STORAGE_KEY) || '[]');
     storedEmails.forEach(email => {
       if (email && typeof email === 'string') {
         state.createdEmails.add(email.toLowerCase().trim());
@@ -7619,6 +9770,7 @@ function syncHeaderHeight() {
   if (height > 0) {
     document.documentElement.style.setProperty('--header-height', `${height}px`);
   }
+  syncBlackWeekHeaderOffset();
 
   if (!headerHeightObserver && typeof ResizeObserver !== 'undefined') {
     headerHeightObserver = new ResizeObserver(() => syncHeaderHeight());
@@ -7786,7 +9938,22 @@ function hideLoadingOverlay() {
 const translations = {
   'da-DK': {
     'step.homeGym': 'Hjemmehal', 'step.access': 'Adgang', 'step.boost': 'Boost', 'step.send': 'Send',
-    'category.campaign': 'Medlemskabskampagne', 'category.campaign.desc': 'Begrænset medlemskampagne, udløber 8. april 2026. Køb tilbuddet inden det udløber. Kan kun bruges af personer der ikke har været medlem i Boulders de seneste 6 måneder.', 'category.campaign.subtitle': 'Start nu og spar stort! Kun 3 måneders binding. Ingen skjulte gebyrer. <a href="#" data-action="open-terms" data-terms-type="terms" onclick="event.preventDefault();">Vilkår og betingelser</a> gælder.', 'category.campaign.endsIn': 'Udløber om', 'category.membership': 'Medlemskab', 'category.membership.subtitle': 'Ubegrænset adgang i alle Boulders + loyalitetsprogram + ekstra medlemsfordele.', 'category.membership.subtitle.limited': 'Løbende abonnement med automatisk betaling.', 'category.15daypass': 'Prøveperiode', 'category.15daypass.subtitle': '15 dages ubegrænset adgang. Klatresko inkluderet.', 'category.punchcard': 'Klippekort', 'category.punchcard.subtitle': 'Fast lav pris pr. indgang. Kan deles med andre.',
+    'step.bw.gym': 'Hal', 'step.bw.cards': 'Kort', 'step.bw.pay': 'Betal',
+    'main.subtitle.step1.bw': 'Hvor vil du hente dine kort?', 'main.subtitle.step1.bw.secondary': 'Kortene er fysiske og gælder i alle 11 haller. Du henter dem i caféen.',
+    'category.campaign': 'Medlemskabskampagne', 'category.campaign.desc': 'Begrænset medlemskampagne, udløber 8. april 2026. Køb tilbuddet inden det udløber. Kan kun bruges af personer der ikke har været medlem i Boulders de seneste 6 måneder.', 'category.campaign.subtitle': 'Start nu og spar stort! Kun 3 måneders binding. Ingen skjulte gebyrer. <a href="#" data-action="open-terms" data-terms-type="terms" onclick="event.preventDefault();">Vilkår og betingelser</a> gælder.', 'category.campaign.endsIn': 'Udløber om', 'category.membership': 'Medlemskab', 'category.membership.subtitle': 'Ubegrænset adgang i alle Boulders + loyalitetsprogram + ekstra medlemsfordele.', 'category.membership.subtitle.limited': 'Løbende abonnement med automatisk betaling.', 'category.15daypass': 'Prøveperiode', 'category.15daypass.subtitle': '15 dages ubegrænset adgang. Klatresko inkluderet.',     'category.punchcard': 'Klippekort', 'category.punchcard.subtitle': 'Fast lav pris pr. indgang. Kan deles med andre.',
+    'category.blackweek': 'Black Week', 'category.blackweek.subtitle': 'Klippekort med 13 klip for 10\'eres pris + kaffekort. Køb begge i samme ordre.',
+    'category.blackweek.desc': 'Vælg én klippekorttype (max 3 pr. profil) og tilføj eventuelt kaffekort (max 5 pr. profil). Tilbuddet gælder 23.–30. nov. 2026.',
+    'blackweek.cap.remaining': 'Tilbage: {punch} klippekort, {coffee} kaffekort.',
+    'blackweek.cap.exhausted': 'Du har nået Black Week-grænsen for denne profil.',
+    'blackweek.cap.punchExhausted': 'Du har nået grænsen for Black Week-klippekort.',
+    'blackweek.cap.coffeeExhausted': 'Du har nået grænsen for Black Week-kaffekort.',
+    'blackweek.cap.clamped': 'Antallet blev reduceret til din resterende Black Week-grænse.',
+    'blackweek.selectRequired': 'Vælg et klippekort og/eller kaffekort for at fortsætte.',
+    'blackweek.boost.title': 'Black Week: Kaffekort til halv pris',
+    'blackweek.boost.hint': 'Kun i Black Week: Tilføj kaffekort til din ordre og spar 50%. Maks 5 pr. person.',
+    'blackweek.boost.decrease': 'Færre kaffekort',
+    'blackweek.boost.increase': 'Flere kaffekort',
+    'message.noProducts.blackweek': 'Ingen Black Week-produkter er tilgængelige lige nu.',
     'category.membership.desc': 'Medlemskab er et løbende abonnement med automatisk fornyelse. Ingen tilmelding eller opsigelsesgebyrer. Opsigelsesvarsel er resten af måneden + 1 måned.',
     'membership.limitedAccess': 'Begrænset adgang',
     'membership.newBadge': 'Nyhed',
@@ -7902,7 +10069,7 @@ const translations = {
     'page.resetPassword.failed': 'Kunne ikke opdatere adgangskoden. Prøv igen.',
     'button.cancel': 'Annuller', 'button.close': 'Luk',
     'form.authSwitch.login': 'Log ind', 'form.authSwitch.createAccount': 'Opret konto',
-    'cart.title': 'Kurv', 'cart.completeIn': 'Gennemfør inden', 'cart.offerExpiresIn': 'Tilbuddet udløber om', 'cart.timeLeft': 'Tid tilbage', 'cart.timeToComplete': 'Tid tilbage til at gennemføre:', 'cart.subtotal': 'Subtotal', 'cart.discount': 'Rabatkode', 'cart.discount.placeholder': 'Rabatkode', 'cart.discountAmount': 'Rabat', 'cart.discountAmountWithPercent': 'Rabat ({percent})', 'cart.discount.applied': 'Rabatkode anvendt!', 'cart.discount.removed': 'Rabatkode fjernet.', 'cart.discount.removeFailed': 'Kunne ikke fjerne rabatkoden. Prøv igen.', 'cart.discount.empty': 'Indtast en rabatkode', 'cart.discount.loginRequired': 'Log ind eller opret en konto for at bruge en rabatkode', 'cart.discount.locationRequired': 'Vælg en hal først', 'cart.discount.selectProduct': 'Vælg et medlemskab eller klippekort først', 'cart.discount.notFound': 'Rabatkoden blev ikke fundet. Tjek koden og prøv igen.', 'cart.discount.invalid': 'Ugyldig rabatkode. Tjek koden og prøv igen.', 'cart.discount.expired': 'Denne rabatkode er udløbet.', 'cart.discount.alreadyUsed': 'Denne rabatkode er allerede brugt.', 'cart.discount.notApplicable': 'Rabatkoden gælder ikke for denne ordre.', 'cart.discount.forbidden': 'Rabatkoden kan ikke bruges på denne ordre.', 'cart.discount.genericFailed': 'Kunne ikke anvende rabatkoden. Prøv igen.', 'cart.discount.noOrder': 'Ingen ordre fundet. Genindlæs siden og prøv igen.', 'cart.discount.methodNotSupported': 'Rabatkode kunne ikke anvendes. Kontakt support.', 'cart.discount.applying': 'Anvender…', 'cart.discount.creatingOrder': 'Opretter ordre…', 'cart.total': 'Total', 'cart.payNow': 'Betal nu', 'cart.monthlyFee': 'Månedlig pris', 'cart.firstMonth': 'Første måned', 'cart.validUntil': 'Gyldig indtil', 'cart.punch.one': '1 Klip', 'cart.punch.label': 'Klip',
+    'cart.title': 'Kurv', 'cart.completeIn': 'Gennemfør inden', 'cart.offerExpiresIn': 'Tilbuddet udløber om', 'cart.timeLeft': 'Tid tilbage', 'cart.timeToComplete': 'Tid tilbage til at gennemføre:', 'cart.subtotal': 'Subtotal', 'cart.discount': 'Rabatkode', 'cart.discount.placeholder': 'Rabatkode', 'cart.discountAmount': 'Rabat', 'cart.discountAmountWithPercent': 'Rabat ({percent})', 'cart.discount.applied': 'Rabatkode anvendt!', 'cart.discount.removed': 'Rabatkode fjernet.', 'cart.discount.removeFailed': 'Kunne ikke fjerne rabatkoden. Prøv igen.', 'cart.discount.empty': 'Indtast en rabatkode', 'cart.discount.loginRequired': 'Log ind eller opret en konto for at bruge en rabatkode', 'cart.discount.locationRequired': 'Vælg en hal først', 'cart.discount.selectProduct': 'Vælg et medlemskab eller klippekort først', 'cart.discount.notFound': 'Rabatkoden blev ikke fundet. Tjek koden og prøv igen.', 'cart.discount.invalid': 'Ugyldig rabatkode. Tjek koden og prøv igen.', 'cart.discount.expired': 'Denne rabatkode er udløbet.', 'cart.discount.alreadyUsed': 'Denne rabatkode er allerede brugt.', 'cart.discount.notApplicable': 'Rabatkoden gælder ikke for denne ordre.', 'cart.discount.forbidden': 'Rabatkoden kan ikke bruges på denne ordre.', 'cart.discount.genericFailed': 'Kunne ikke anvende rabatkoden. Prøv igen.', 'cart.discount.noOrder': 'Ingen ordre fundet. Genindlæs siden og prøv igen.', 'cart.discount.methodNotSupported': 'Rabatkode kunne ikke anvendes. Kontakt support.', 'cart.discount.applying': 'Anvender…', 'cart.discount.creatingOrder': 'Opretter ordre…', 'cart.total': 'Total', 'cart.payNow': 'Betal nu', 'cart.payNowOneOff': 'Engangsbeløb, inkl. moms', 'cart.payNowSave': 'Spar {amount} kr.', 'cart.monthlyFee': 'Månedlig pris', 'cart.firstMonth': 'Første måned', 'cart.validUntil': 'Gyldig indtil', 'cart.punch.one': '1 Klip', 'cart.punch.label': 'Klip',
     'quantity.label': 'Vælg antal',
     'activationDate.label': 'Hvornår vil du aktivere din prøveperiode?',
     'activationDate.now': 'Aktiver nu',
@@ -7910,9 +10077,11 @@ const translations = {
     'activationDate.later': 'Aktiver på en bestemt dato',
     'activationDate.later.desc': 'Vælg en fremtidig startdato',
     'activationDate.pickLabel': 'Vælg aktiveringsdato',
-    'activationDate.hint': 'Vælg en dato i dag eller i fremtiden.',
+    'activationDate.hint': 'Vælg en dato i dag eller op til 30 dage frem.',
     'activationDate.lastDay': 'Sidste gyldige dag: {date}',
     'activationDate.change': 'Ændre',
+    'activationDate.changeCta': 'Vælg startdato',
+    'activationDate.periodLabel': 'Periode:',
     'activationDate.changeFailed': 'Kunne ikke ændre datoen. Gennemfør din køb eller start forfra.',
     'activationConfirm.title': 'Bekræft dit valg',
     'activationConfirm.subtitle': 'Bekræft hvornår din prøveperiode skal starte, før du går til betaling.',
@@ -7968,6 +10137,9 @@ const translations = {
     'confirmation.eyebrow.membership': 'Dit medlemskab',
     'confirmation.eyebrow.15daypass': 'Dit prøvepas',
     'confirmation.eyebrow.punchcard': 'Dit klippekort',
+    'confirmation.eyebrow.punchcard.multi': 'Dine kort',
+    'confirmation.eyebrow.purchase': 'Dit køb',
+    'confirmation.summary.cardCount': '{count} kort',
     'confirmation.eyebrow.firstclimb': 'Din billet',
     'confirmation.perMonthShort': '/md.',
     'confirmation.totalToday': 'Total i dag',
@@ -8133,6 +10305,11 @@ const translations = {
     'modal.cartOfferExpired.message': 'Tiden til at gennemføre dit køb er udløbet. Du kan stadig forsøge at betale til den viste pris, eller gå tilbage og vælge et andet medlemskab.',
     'modal.cartOfferExpired.continue': 'Fortsæt til betaling',
     'modal.cartOfferExpired.chooseOther': 'Vælg andet tilbud',
+    'modal.paymentChoice.title': 'Vælg betaling',
+    'modal.paymentChoice.card': 'Betal med kort',
+    'modal.paymentChoice.payWith': 'Betal med',
+    'modal.paymentChoice.secure': 'Sikker betaling',
+    'confirmation.failed.title': 'Betalingen blev ikke gennemført',
     'faq.title': 'Ofte stillede spørgsmål',
     'faq.gyms.openingHours.q': 'Hvad er åbningstiderne?',
     'faq.gyms.openingHours.a': 'Åbningstiderne varierer mellem hallerne. Du kan finde de aktuelle åbningstider på vores hjemmeside eller ved at kontakte den specifikke hal.',
@@ -8181,6 +10358,8 @@ const translations = {
     'faq.productChoice.fitnessBest.a': 'Vælg Fitness Medlemskab hvis du kun vil træne i fitnessområdet i Boulders Aalborg. Du får Bloc Life. Klatring og andre haller er ikke inkluderet. Vil du klatre, skal du vælge et almindeligt medlemskab, 15-dages kort eller klippekort.',
     'faq.15daypass.howItWorks.q': 'Hvordan virker 15-dages kortet?',
     'faq.15daypass.howItWorks.a': '15-dages kortet giver dig 15 dages ubegrænset adgang til alle Boulders haller fra den dag, du aktiverer det. Det er perfekt til at prøve klatring eller et kortvarigt besøg.',
+    'faq.15daypass.activation.q': 'Kan jeg vælge, hvornår kortet starter?',
+    'faq.15daypass.activation.a': 'Ja. Du kan aktivere kortet med det samme eller vælge en startdato op til 30 dage frem. Du vælger datoen i kurven, inden du betaler.',
     'faq.15daypass.validity.q': 'Hvor længe er kortet gyldigt?',
     'faq.15daypass.validity.a': '15-dages kortet er gyldigt i 15 dage fra aktiveringsdatoen. Du har ubegrænset adgang til alle haller, samt fri leje af klatresko, i denne periode.',
     'faq.15daypass.access.q': 'Hvilken adgang får jeg med kortet?',
@@ -8199,6 +10378,11 @@ const translations = {
     'firstclimb.existingCustomer.title': 'Du har allerede brugt dette tilbud',
     'firstclimb.existingCustomer.body': 'Vores 99 kr dagsbillet kan kun købes én gang pr. konto, og {email} har allerede brugt tilbuddet. Du er stadig velkommen til at klatre — vælg et af vores andre produkter.',
     'firstclimb.existingCustomer.cta': 'Se andre adgangsmuligheder',
+    'landing15day.existingCustomer.block': 'Du har allerede brugt din prøveperiode.',
+    'landing15day.existingCustomer.title': 'Du har allerede brugt din prøveperiode',
+    'landing15day.existingCustomer.body': 'Prøveperioden (Første 15 Dage) kan kun købes én gang pr. konto, og {email} har allerede brugt den. Du er stadig velkommen til at klatre. Vælg et af vores andre produkter.',
+    'landing15day.existingCustomer.cta': 'Se andre adgangsmuligheder',
+    'landing15day.existingCustomer.swapCta': 'Køb til normalpris',
     'faq.firstclimb.included.q': 'Hvad er inkluderet i dagsbilletten?',
     'faq.firstclimb.included.a': 'Bliv så længe du vil i alle Boulders haller, plus lejesko og kalk. Ingen skjulte gebyrer.',
     'faq.firstclimb.eligibility.q': 'Hvem kan købe dagsbilletten?',
@@ -8217,6 +10401,22 @@ const translations = {
     'faq.punchcard.remainingClips.a': 'Hvis du stadig har klip på dit klippekort, men er klar til medlemskab, kan du få det ombyttet til medlemskab. For ombytning skal du sende en mail til medlem@boulders.dk. Eller giv det som gave til en, der fortjener det.',
     'faq.punchcard.multiple.q': 'Kan jeg have flere klippekort?',
     'faq.punchcard.multiple.a': 'Du kan have ubegrænset antal klippekort tilknyttet din profil.',
+    'faq.blackweek.punchCard.q': 'Hvordan virker Black Week-klippekortet?',
+    'faq.blackweek.punchCard.a': 'Du får 13 klip for 10\'eres pris. Ét klip giver én entré i alle Boulders-haller, i alle åbne timer. Kortet er gyldigt i 12 måneder fra købsdatoen.',
+    'faq.blackweek.coffeeCard.q': 'Hvordan virker kaffekortet?',
+    'faq.blackweek.coffeeCard.a': 'Et fysisk stempelkort med 11 valgfri varme drikke fra caféen — espresso, americano, cortado, cappuccino, café latte, flat white, te og varm kakao — i alle 11 haller. Under Black Week til halv pris. Kortet udløber ikke.',
+    'faq.blackweek.pickup.q': 'Hvordan får jeg mine kort?',
+    'faq.blackweek.pickup.a': 'Begge kort er fysiske. Du henter dem i caféen i den hal, du har valgt, og de kan bruges med det samme.',
+    'faq.blackweek.caps.q': 'Hvor mange kort kan jeg købe?',
+    'faq.blackweek.caps.a': 'Under Black Week kan du købe op til 3 klippekort og 5 kaffekort pr. person.',
+    'faq.blackweek.gift.q': 'Kan jeg give kortene i gave?',
+    'faq.blackweek.gift.a': 'Ja. Kortene er ikke personlige, så du kan dele dem eller give dem væk — f.eks. som julegave.',
+    'faq.blackweek.convert.q': 'Kan klippekortet konverteres til et medlemskab?',
+    'faq.blackweek.convert.a': 'Ja, altid — også hvis du har klip tilbage. Skriv til medlem@boulders.dk.',
+    'faq.blackweek.withdrawal.q': 'Kan jeg fortryde mit køb?',
+    'faq.blackweek.withdrawal.a': 'Du har 14 dages fortrydelsesret fra købsdagen, så længe kortet ikke er taget i brug. Skriv til medlem@boulders.dk.',
+    'faq.blackweek.period.q': 'Hvor længe gælder Black Week-priserne?',
+    'faq.blackweek.period.a': 'Tilbuddene gælder 23.–30. november. Kortene, du køber, gælder som beskrevet ovenfor — det er kun prisen, der er Black Week.',
     'faq.productChoice.difference.q': 'Hvad er forskellen mellem medlemskab, 15-dages pas og klippekort?',
     'faq.productChoice.difference.a': 'Medlemskab er et løbende abonnement med ubegrænset adgang. 15-dages kortet giver 15 dages ubegrænset adgang – ideelt til at prøve klatring. Klippekortet giver 10 indgange, er gyldigt i 12 måneder og kan deles med andre.',
     'faq.productChoice.membershipBest.q': 'Hvornår vælger jeg medlemskab?',
@@ -8229,7 +10429,22 @@ const translations = {
   },
   'en-GB': {
     'step.homeGym': 'Home Gym', 'step.access': 'Access', 'step.boost': 'Boost', 'step.send': 'Send',
+    'step.bw.gym': 'Gym', 'step.bw.cards': 'Cards', 'step.bw.pay': 'Pay',
+    'main.subtitle.step1.bw': 'Where do you want to pick up your cards?', 'main.subtitle.step1.bw.secondary': 'The cards are physical and work in all 11 gyms. You pick them up at the café.',
     'category.campaign': 'Membership Campaign', 'category.campaign.desc': 'Limited membership campaign, expires April 8, 2026. Get the offer before it expires. Can only be used by people who have not been members at Boulders within the last 6 months.', 'category.campaign.subtitle': 'Start now and save big! Only 3 months commitment. No hidden fees. <a href="#" data-action="open-terms" data-terms-type="terms" onclick="event.preventDefault();">Terms and conditions</a> apply.', 'category.campaign.endsIn': 'Ends in', 'category.membership': 'Membership', 'category.membership.subtitle': 'Unlimited access at all Boulders + loyalty program + extra member benefits.', 'category.membership.subtitle.limited': 'Ongoing subscription with automatic payment.', 'category.15daypass': 'Trial Pass', 'category.15daypass.subtitle': '15 days unlimited access. Rental shoes included.', 'category.punchcard': 'Punch Card', 'category.punchcard.subtitle': 'Fixed low price per entry. Can be shared with others.',
+    'category.blackweek': 'Black Week', 'category.blackweek.subtitle': 'Punch cards with 13 punches for the price of 10 + coffee cards. Buy both in one order.',
+    'category.blackweek.desc': 'Choose one punch card type (max 3 per profile) and optionally add coffee cards (max 5 per profile). Offer available 23–30 Nov 2026.',
+    'blackweek.cap.remaining': 'Remaining: {punch} punch card(s), {coffee} coffee card(s).',
+    'blackweek.cap.exhausted': 'You have reached the Black Week limit for this profile.',
+    'blackweek.cap.punchExhausted': 'Punch card limit reached for this profile.',
+    'blackweek.cap.coffeeExhausted': 'Coffee card limit reached for this profile.',
+    'blackweek.cap.clamped': 'Quantities were reduced to your remaining Black Week limit.',
+    'blackweek.selectRequired': 'Select a punch card and/or coffee card to continue.',
+    'blackweek.boost.title': 'Black Week: Coffee card at half price',
+    'blackweek.boost.hint': 'Black Week only: Add coffee cards to your order and save 50%. Max 5 per person.',
+    'blackweek.boost.decrease': 'Fewer coffee cards',
+    'blackweek.boost.increase': 'More coffee cards',
+    'message.noProducts.blackweek': 'No Black Week products available right now.',
     'category.membership.desc': 'Membership is an ongoing subscription with automatic renewal. No signup or cancellation fees. Notice period is the rest of the month + 1 month.',
     'membership.limitedAccess': 'Limited access',
     'membership.newBadge': 'New',
@@ -8241,9 +10456,11 @@ const translations = {
     'activationDate.later': 'Activate on specific date',
     'activationDate.later.desc': 'Choose a future start date',
     'activationDate.pickLabel': 'Select activation date',
-    'activationDate.hint': 'Select a date today or in the future.',
+    'activationDate.hint': 'Select a date today or up to 30 days ahead.',
     'activationDate.lastDay': 'Last valid day: {date}',
     'activationDate.change': 'Change',
+    'activationDate.changeCta': 'Choose start date',
+    'activationDate.periodLabel': 'Period:',
     'activationDate.changeFailed': 'Unable to change date. Please complete your purchase or start over.',
     'activationConfirm.title': 'Confirm your selection',
     'activationConfirm.subtitle': 'Please confirm when your pass should start before continuing to checkout.',
@@ -8363,7 +10580,7 @@ const translations = {
     'page.resetPassword.failed': 'Could not update the password. Try again.',
     'button.cancel': 'Cancel', 'button.close': 'Close',
     'form.authSwitch.login': 'Login', 'form.authSwitch.createAccount': 'Create Account',
-    'cart.title': 'Cart', 'cart.completeIn': 'Complete in', 'cart.offerExpiresIn': 'Offer expires in', 'cart.timeLeft': 'Time left', 'cart.timeToComplete': 'Time left to complete:', 'cart.subtotal': 'Subtotal', 'cart.discount': 'Discount code', 'cart.discount.placeholder': 'Discount code', 'cart.discountAmount': 'Discount', 'cart.discountAmountWithPercent': 'Discount ({percent})', 'cart.discount.applied': 'Discount code applied successfully!', 'cart.discount.removed': 'Discount code removed.', 'cart.discount.removeFailed': 'Failed to remove coupon. Please try again.', 'cart.discount.empty': 'Enter a discount code', 'cart.discount.loginRequired': 'Log in or create an account to use a discount code', 'cart.discount.locationRequired': 'Select a gym first', 'cart.discount.selectProduct': 'Select a membership or punch card first', 'cart.discount.notFound': 'Discount code not found. Check the code and try again.', 'cart.discount.invalid': 'Invalid discount code. Check the code and try again.', 'cart.discount.expired': 'This discount code has expired.', 'cart.discount.alreadyUsed': 'This discount code has already been used.', 'cart.discount.notApplicable': 'This discount code does not apply to your order.', 'cart.discount.forbidden': 'This discount code cannot be used on this order.', 'cart.discount.genericFailed': 'Could not apply the discount code. Please try again.', 'cart.discount.noOrder': 'No order found. Refresh the page and try again.', 'cart.discount.methodNotSupported': 'Discount code could not be applied. Please contact support.', 'cart.discount.applying': 'Applying…', 'cart.discount.creatingOrder': 'Creating order…', 'cart.total': 'Total', 'cart.payNow': 'Pay now', 'cart.monthlyFee': 'Monthly payment', 'cart.firstMonth': 'First month', 'cart.validUntil': 'Valid until', 'cart.punch.one': '1 punch', 'cart.punch.label': 'punches',
+    'cart.title': 'Cart', 'cart.completeIn': 'Complete in', 'cart.offerExpiresIn': 'Offer expires in', 'cart.timeLeft': 'Time left', 'cart.timeToComplete': 'Time left to complete:', 'cart.subtotal': 'Subtotal', 'cart.discount': 'Discount code', 'cart.discount.placeholder': 'Discount code', 'cart.discountAmount': 'Discount', 'cart.discountAmountWithPercent': 'Discount ({percent})', 'cart.discount.applied': 'Discount code applied successfully!', 'cart.discount.removed': 'Discount code removed.', 'cart.discount.removeFailed': 'Failed to remove coupon. Please try again.', 'cart.discount.empty': 'Enter a discount code', 'cart.discount.loginRequired': 'Log in or create an account to use a discount code', 'cart.discount.locationRequired': 'Select a gym first', 'cart.discount.selectProduct': 'Select a membership or punch card first', 'cart.discount.notFound': 'Discount code not found. Check the code and try again.', 'cart.discount.invalid': 'Invalid discount code. Check the code and try again.', 'cart.discount.expired': 'This discount code has expired.', 'cart.discount.alreadyUsed': 'This discount code has already been used.', 'cart.discount.notApplicable': 'This discount code does not apply to your order.', 'cart.discount.forbidden': 'This discount code cannot be used on this order.', 'cart.discount.genericFailed': 'Could not apply the discount code. Please try again.', 'cart.discount.noOrder': 'No order found. Refresh the page and try again.', 'cart.discount.methodNotSupported': 'Discount code could not be applied. Please contact support.', 'cart.discount.applying': 'Applying…', 'cart.discount.creatingOrder': 'Creating order…', 'cart.total': 'Total', 'cart.payNow': 'Pay now', 'cart.payNowOneOff': 'One-time amount, incl. VAT', 'cart.payNowSave': 'Save {amount} kr.', 'cart.monthlyFee': 'Monthly payment', 'cart.firstMonth': 'First month', 'cart.validUntil': 'Valid until', 'cart.punch.one': '1 punch', 'cart.punch.label': 'punches',
     'quantity.label': 'Choose quantity',
     'cart.membershipDetails': 'Membership Details', 'cart.membershipNumber': 'Membership Number:', 'cart.membershipActivation': 'Membership activation & auto-renewal setup', 'cart.memberName': 'Name',
     'cart.period': 'Period', 'cart.paymentMethod': 'Choose payment method', 'cart.paymentRedirect': 'You will be redirected to our secure payment provider to complete your payment.',
@@ -8411,6 +10628,9 @@ const translations = {
     'confirmation.eyebrow.membership': 'Your membership',
     'confirmation.eyebrow.15daypass': 'Your trial pass',
     'confirmation.eyebrow.punchcard': 'Your punch card',
+    'confirmation.eyebrow.punchcard.multi': 'Your cards',
+    'confirmation.eyebrow.purchase': 'Your purchase',
+    'confirmation.summary.cardCount': '{count} cards',
     'confirmation.eyebrow.firstclimb': 'Your ticket',
     'confirmation.perMonthShort': '/mo.',
     'confirmation.totalToday': 'Total today',
@@ -8576,6 +10796,11 @@ const translations = {
     'modal.cartOfferExpired.message': 'The time to complete your purchase has run out. You can still try to pay at the price shown, or go back and choose another membership.',
     'modal.cartOfferExpired.continue': 'Continue to payment',
     'modal.cartOfferExpired.chooseOther': 'Choose another offer',
+    'modal.paymentChoice.title': 'Choose payment',
+    'modal.paymentChoice.card': 'Pay by card',
+    'modal.paymentChoice.payWith': 'Pay with',
+    'modal.paymentChoice.secure': 'Secure payment',
+    'confirmation.failed.title': "Payment couldn't be completed",
     'faq.title': 'Frequently Asked Questions',
     'faq.gyms.openingHours.q': 'What are the opening hours?',
     'faq.gyms.openingHours.intro': 'All Boulders are open from morning to evening 361 days a year:',
@@ -8623,6 +10848,8 @@ const translations = {
     'faq.productChoice.fitnessBest.a': 'Choose Fitness Membership if you only want to train in the fitness area at Boulders Aalborg. You get Bloc Life. Climbing and other gyms are not included. If you want to climb, choose a regular membership, 15-Day Trial Pass, or punch card.',
     'faq.15daypass.howItWorks.q': 'How does the 15-Day  Trial Pass work?',
     'faq.15daypass.howItWorks.a': 'The 15-Day Trial Pass gives you 15 days of unlimited access to all Boulders gyms from the day you activate it. It\'s perfect for trying out climbing or a short-term visit.',
+    'faq.15daypass.activation.q': 'Can I choose when the pass starts?',
+    'faq.15daypass.activation.a': 'Yes. You can activate the pass right away or pick a start date up to 30 days ahead. You choose the date in the cart before you pay.',
     'faq.15daypass.validity.q': 'How long is the pass valid?',
     'faq.15daypass.validity.a': 'The 15-Day Trial Pass is valid for 15 days from the activation date. You have unlimited access to all gyms during this period.',
     'faq.15daypass.access.q': 'What access do I get with the pass?',
@@ -8641,6 +10868,11 @@ const translations = {
     'firstclimb.existingCustomer.title': "You've already used this offer",
     'firstclimb.existingCustomer.body': "Our 99 kr day ticket is a one-per-customer offer, and {email} has already redeemed it. You're still welcome to climb — pick one of our other products.",
     'firstclimb.existingCustomer.cta': 'See other entry options',
+    'landing15day.existingCustomer.block': "You've already used your 15-day pass.",
+    'landing15day.existingCustomer.title': "You've already used your 15-day pass",
+    'landing15day.existingCustomer.body': "The 15-day trial pass (Første 15 Dage) is a one-per-customer offer, and {email} has already used it. You're still welcome to climb. Pick one of our other products.",
+    'landing15day.existingCustomer.cta': 'See other entry options',
+    'landing15day.existingCustomer.swapCta': 'Buy at regular price',
     'faq.firstclimb.included.q': "What's included in the day ticket?",
     'faq.firstclimb.included.a': 'Stay as long as you like at any Boulders gym, plus rental shoes and chalk. No hidden fees.',
     'faq.firstclimb.eligibility.q': 'Who can buy the day ticket?',
@@ -8662,6 +10894,22 @@ const translations = {
     'faq.punchcard.remainingClips.a': 'If you still have punches left but are ready for a membership, you can have it converted to a membership. To convert, email medlem@boulders.dk. Or give the remaining clips as a gift to someone who deserves it.',
     'faq.punchcard.multiple.q': 'Can I have multiple punch cards?',
     'faq.punchcard.multiple.a': 'Yes you can have unlimited punch cards on your profile.',
+    'faq.blackweek.punchCard.q': 'How does the Black Week punch card work?',
+    'faq.blackweek.punchCard.a': 'You get 13 punches for the price of 10. One punch is one entry to all Boulders gyms, during all open hours. The card is valid for 12 months from the purchase date.',
+    'faq.blackweek.coffeeCard.q': 'How does the coffee card work?',
+    'faq.blackweek.coffeeCard.a': 'A physical stamp card with 11 hot drinks of your choice from the café — espresso, americano, cortado, cappuccino, café latte, flat white, tea and hot chocolate — in all 11 gyms. Half price during Black Week. The card never expires.',
+    'faq.blackweek.pickup.q': 'How do I get my cards?',
+    'faq.blackweek.pickup.a': 'Both cards are physical. You pick them up at the café in the gym you\'ve chosen, and they can be used right away.',
+    'faq.blackweek.caps.q': 'How many cards can I buy?',
+    'faq.blackweek.caps.a': 'During Black Week you can buy up to 3 punch cards and 5 coffee cards per person.',
+    'faq.blackweek.gift.q': 'Can I give the cards as a gift?',
+    'faq.blackweek.gift.a': 'Yes. The cards are not personal, so you can share them or give them away — for example as a Christmas gift.',
+    'faq.blackweek.convert.q': 'Can the punch card be converted to a membership?',
+    'faq.blackweek.convert.a': 'Yes, always — even if you have punches left. Email medlem@boulders.dk.',
+    'faq.blackweek.withdrawal.q': 'Can I cancel my purchase?',
+    'faq.blackweek.withdrawal.a': 'You have a 14-day right of withdrawal from the day of purchase, as long as the card has not been used. Email medlem@boulders.dk.',
+    'faq.blackweek.period.q': 'How long do the Black Week prices last?',
+    'faq.blackweek.period.a': 'The offers run 23–30 November. The cards you buy are valid as described above — only the price is Black Week.',
     'faq.productChoice.difference.q': 'What is the difference between membership, 15-Day Trial Pass, and punch card?',
     'faq.productChoice.difference.a': 'Membership is an ongoing subscription with unlimited access. The 15-Day Trial Pass gives you 15 days of unlimited access – ideal for trying out climbing. The punch card gives you typically 10 entries, unless anything else is specified, is valid for 12 months, and can be shared with others.',
     'faq.productChoice.membershipBest.q': 'When should I choose membership?',
@@ -8686,9 +10934,11 @@ const translations = {
     'activationDate.later': 'An einem bestimmten Datum aktivieren',
     'activationDate.later.desc': 'Wählen Sie ein zukünftiges Startdatum',
     'activationDate.pickLabel': 'Aktivierungsdatum auswählen',
-    'activationDate.hint': 'Wählen Sie ein Datum heute oder in der Zukunft.',
+    'activationDate.hint': 'Wählen Sie ein Datum heute oder bis zu 30 Tage im Voraus.',
     'activationDate.lastDay': 'Letzter gültiger Tag: {date}',
     'activationDate.change': 'Ändern',
+    'activationDate.changeCta': 'Startdatum wählen',
+    'activationDate.periodLabel': 'Zeitraum:',
     'activationDate.changeFailed': 'Datum konnte nicht geändert werden. Bitte schließen Sie Ihren Kauf ab oder starten Sie neu.',
     'activationConfirm.title': 'Auswahl bestätigen',
     'activationConfirm.subtitle': 'Bitte bestätigen Sie, wann Ihr Pass starten soll, bevor Sie zur Zahlung fortfahren.',
@@ -8815,6 +11065,11 @@ const translations = {
     'firstclimb.existingCustomer.title': 'Du hast dieses Angebot bereits genutzt',
     'firstclimb.existingCustomer.body': 'Unsere 99 kr Tageskarte gibt es einmal pro Konto, und {email} hat sie schon eingelöst. Du kannst trotzdem klettern — wähle eines unserer anderen Produkte.',
     'firstclimb.existingCustomer.cta': 'Andere Zugangsoptionen ansehen',
+    'landing15day.existingCustomer.block': 'Du hast deinen 15-Tage-Pass bereits genutzt.',
+    'landing15day.existingCustomer.title': 'Du hast deinen 15-Tage-Pass bereits genutzt',
+    'landing15day.existingCustomer.body': 'Der 15-Tage-Pass (Første 15 Dage) kann nur einmal pro Konto gekauft werden, und {email} hat ihn bereits genutzt. Du kannst trotzdem klettern. Wähle eines unserer anderen Produkte.',
+    'landing15day.existingCustomer.cta': 'Andere Zugangsoptionen ansehen',
+    'landing15day.existingCustomer.swapCta': 'Zum Normalpreis kaufen',
     'faq.firstclimb.included.q': 'Was ist in der Tageskarte enthalten?',
     'faq.firstclimb.included.a': 'Bleib so lange du willst in allen Boulders-Hallen, dazu Leihschuhe und Chalk. Keine versteckten Gebühren.',
     'faq.firstclimb.eligibility.q': 'Wer kann die Tageskarte kaufen?',
@@ -8825,7 +11080,7 @@ const translations = {
     'faq.firstclimb.howToUse.a': 'Komm einfach innerhalb des Monats vorbei. Gib dem Personal deine Telefonnummer oder E-Mail, dann aktivieren sie deine Tageskarte und händigen dir Leihschuhe und Chalk aus.',
     'faq.firstclimb.afterDay.q': 'Was passiert nach meinem ersten Tag?',
     'faq.firstclimb.afterDay.a': 'Bleib dran! Du kannst direkt vor Ort auf eine Mitgliedschaft, ein 15-Tage-Ticket oder eine Stempelkarte upgraden — oder online, wenn du bereit bist.',
-    'cart.title': 'Warenkorb', 'cart.completeIn': 'Abschließen in', 'cart.offerExpiresIn': 'Angebot endet in', 'cart.timeLeft': 'Verbleibende Zeit', 'cart.timeToComplete': 'Verbleibende Zeit zum Abschließen:', 'cart.subtotal': 'Zwischensumme', 'cart.discount': 'Rabattcode', 'cart.discount.placeholder': 'Rabattcode', 'cart.discountAmount': 'Rabatt', 'cart.discountAmountWithPercent': 'Rabatt ({percent})', 'cart.discount.applied': 'Rabattcode angewendet!', 'cart.discount.removed': 'Rabattcode entfernt.', 'cart.discount.removeFailed': 'Rabattcode konnte nicht entfernt werden. Bitte versuchen Sie es erneut.', 'cart.discount.empty': 'Geben Sie einen Rabattcode ein', 'cart.discount.loginRequired': 'Melden Sie sich an oder erstellen Sie ein Konto, um einen Rabattcode zu verwenden', 'cart.discount.locationRequired': 'Wählen Sie zuerst eine Halle', 'cart.discount.selectProduct': 'Wählen Sie zuerst eine Mitgliedschaft oder eine Stempelkarte', 'cart.discount.notFound': 'Rabattcode nicht gefunden. Überprüfen Sie den Code und versuchen Sie es erneut.', 'cart.discount.invalid': 'Ungültiger Rabattcode. Überprüfen Sie den Code und versuchen Sie es erneut.', 'cart.discount.expired': 'Dieser Rabattcode ist abgelaufen.', 'cart.discount.alreadyUsed': 'Dieser Rabattcode wurde bereits verwendet.', 'cart.discount.notApplicable': 'Dieser Rabattcode gilt nicht für diese Bestellung.', 'cart.discount.forbidden': 'Dieser Rabattcode kann für diese Bestellung nicht verwendet werden.', 'cart.discount.genericFailed': 'Rabattcode konnte nicht angewendet werden. Bitte versuchen Sie es erneut.', 'cart.discount.noOrder': 'Keine Bestellung gefunden. Laden Sie die Seite neu und versuchen Sie es erneut.', 'cart.discount.methodNotSupported': 'Rabattcode konnte nicht angewendet werden. Bitte kontaktieren Sie den Support.', 'cart.discount.applying': 'Wird angewendet…', 'cart.discount.creatingOrder': 'Bestellung wird erstellt…', 'cart.total': 'Gesamt', 'cart.payNow': 'Jetzt bezahlen', 'cart.monthlyFee': 'Monatliche Zahlung', 'cart.firstMonth': 'Erster Monat', 'cart.validUntil': 'Gültig bis', 'cart.punch.one': '1 Stempel', 'cart.punch.label': 'Stempel',
+    'cart.title': 'Warenkorb', 'cart.completeIn': 'Abschließen in', 'cart.offerExpiresIn': 'Angebot endet in', 'cart.timeLeft': 'Verbleibende Zeit', 'cart.timeToComplete': 'Verbleibende Zeit zum Abschließen:', 'cart.subtotal': 'Zwischensumme', 'cart.discount': 'Rabattcode', 'cart.discount.placeholder': 'Rabattcode', 'cart.discountAmount': 'Rabatt', 'cart.discountAmountWithPercent': 'Rabatt ({percent})', 'cart.discount.applied': 'Rabattcode angewendet!', 'cart.discount.removed': 'Rabattcode entfernt.', 'cart.discount.removeFailed': 'Rabattcode konnte nicht entfernt werden. Bitte versuchen Sie es erneut.', 'cart.discount.empty': 'Geben Sie einen Rabattcode ein', 'cart.discount.loginRequired': 'Melden Sie sich an oder erstellen Sie ein Konto, um einen Rabattcode zu verwenden', 'cart.discount.locationRequired': 'Wählen Sie zuerst eine Halle', 'cart.discount.selectProduct': 'Wählen Sie zuerst eine Mitgliedschaft oder eine Stempelkarte', 'cart.discount.notFound': 'Rabattcode nicht gefunden. Überprüfen Sie den Code und versuchen Sie es erneut.', 'cart.discount.invalid': 'Ungültiger Rabattcode. Überprüfen Sie den Code und versuchen Sie es erneut.', 'cart.discount.expired': 'Dieser Rabattcode ist abgelaufen.', 'cart.discount.alreadyUsed': 'Dieser Rabattcode wurde bereits verwendet.', 'cart.discount.notApplicable': 'Dieser Rabattcode gilt nicht für diese Bestellung.', 'cart.discount.forbidden': 'Dieser Rabattcode kann für diese Bestellung nicht verwendet werden.', 'cart.discount.genericFailed': 'Rabattcode konnte nicht angewendet werden. Bitte versuchen Sie es erneut.', 'cart.discount.noOrder': 'Keine Bestellung gefunden. Laden Sie die Seite neu und versuchen Sie es erneut.', 'cart.discount.methodNotSupported': 'Rabattcode konnte nicht angewendet werden. Bitte kontaktieren Sie den Support.', 'cart.discount.applying': 'Wird angewendet…', 'cart.discount.creatingOrder': 'Bestellung wird erstellt…', 'cart.total': 'Gesamt', 'cart.payNow': 'Jetzt bezahlen', 'cart.payNowOneOff': 'Einmalbetrag, inkl. MwSt.', 'cart.payNowSave': 'Spare {amount} kr.', 'cart.monthlyFee': 'Monatliche Zahlung', 'cart.firstMonth': 'Erster Monat', 'cart.validUntil': 'Gültig bis', 'cart.punch.one': '1 Stempel', 'cart.punch.label': 'Stempel',
     'quantity.label': 'Menge wählen',
     'cart.membershipDetails': 'Mitgliedschaftsdetails', 'cart.membershipNumber': 'Mitgliedsnummer:', 'cart.membershipActivation': 'Mitgliedschaftsaktivierung und automatische Verlängerung', 'cart.memberName': 'Name',
     'cart.period': 'Periode', 'cart.paymentMethod': 'Zahlungsmethode wählen', 'cart.paymentRedirect': 'Sie werden zu unserem sicheren Zahlungsanbieter weitergeleitet, um Ihre Zahlung abzuschließen.',
@@ -8898,6 +11153,11 @@ const translations = {
     'modal.campaignRejection.message': 'Dieses Angebot ist für Ihr Konto nicht verfügbar. Dies kann auf bestehende Abonnements oder Kampagnenberechtigungsregeln zurückzuführen sein. Sie können sich für eine reguläre Mitgliedschaft anmelden. Wenn Sie glauben, dass dies ein Fehler ist, kontaktieren Sie den Support.',
     'modal.campaignRejection.option1': 'Reguläre Mitgliedschaft',
     'modal.campaignRejection.option2': 'Support kontaktieren',
+    'modal.paymentChoice.title': 'Zahlung wählen',
+    'modal.paymentChoice.card': 'Mit Karte zahlen',
+    'modal.paymentChoice.payWith': 'Bezahlen mit',
+    'modal.paymentChoice.secure': 'Sichere Zahlung',
+    'confirmation.failed.title': 'Die Zahlung wurde nicht abgeschlossen',
     'confirmation.title': 'You\'re in!',
     'confirmation.title.withName': 'Du bist dabei, {name}!',
     'confirmation.message': 'Willkommen in der Boulders-Community. Besuche eine Halle und fang an zu klettern!',
@@ -8925,6 +11185,9 @@ const translations = {
     'confirmation.eyebrow.membership': 'Deine Mitgliedschaft',
     'confirmation.eyebrow.15daypass': 'Dein Testpass',
     'confirmation.eyebrow.punchcard': 'Deine Stempelkarte',
+    'confirmation.eyebrow.punchcard.multi': 'Deine Karten',
+    'confirmation.eyebrow.purchase': 'Dein Kauf',
+    'confirmation.summary.cardCount': '{count} Karten',
     'confirmation.eyebrow.firstclimb': 'Dein Ticket',
     'confirmation.perMonthShort': '/Mon.',
     'confirmation.totalToday': 'Heute gesamt',
@@ -9106,7 +11369,7 @@ window.getProblemReportTags = getProblemReportTags;
 // Update all translations on the page
 function updatePageTranslations() {
   const lang = state.language || DEFAULT_LANGUAGE;
-  const langCode = String(lang).split('-')[0];
+  const langCode = getShortLanguageCode(lang);
   
   // Update elements with data-i18n-key attribute
   document.querySelectorAll('[data-i18n-key]').forEach(element => {
@@ -9119,6 +11382,15 @@ function updatePageTranslations() {
       translation = t('offer.membership.title');
     } else if (isOfferLanding && key === 'category.campaign.desc') {
       translation = t('offer.membership.description');
+    }
+
+    // Black Week step 1: the gym is where the physical cards are picked up,
+    // not a home gym.
+    const isBlackWeekLanding = activeLandingRoute?.componentName === 'LandingBlackWeek';
+    if (isBlackWeekLanding && key === 'main.subtitle.step1') {
+      translation = t('main.subtitle.step1.bw');
+    } else if (isBlackWeekLanding && key === 'main.subtitle.step1.secondary') {
+      translation = t('main.subtitle.step1.bw.secondary');
     }
 
     // Simple placeholder substitution for dynamic translations.
@@ -9218,10 +11490,14 @@ function updatePageTranslations() {
     window.refreshSentryFeedbackWidget();
   }
   
-  // Update step labels
+  // Update step labels. Black Week names its steps after the cards: the gym is
+  // a pickup place, the middle step picks cards, the last one pays.
   const stepLabels = document.querySelectorAll('.step-label');
+  const isBlackWeekSteps = (state.landingRouteConfig || resolveLandingRouteConfig())?.componentName === 'LandingBlackWeek';
   stepLabels.forEach((label, index) => {
-    const stepKeys = ['step.homeGym', 'step.access', 'step.boost', 'step.send'];
+    const stepKeys = isBlackWeekSteps
+      ? ['step.bw.gym', 'step.bw.cards', 'step.boost', 'step.bw.pay']
+      : ['step.homeGym', 'step.access', 'step.boost', 'step.send'];
     if (stepKeys[index]) {
       label.textContent = t(stepKeys[index]);
     }
@@ -9232,6 +11508,7 @@ function updatePageTranslations() {
     'campaign': 'category.campaign',
     'membership': 'category.membership',
     '15daypass': 'category.15daypass',
+    'blackweek': 'category.blackweek',
     'punchcard': 'category.punchcard',
   };
   
@@ -9249,8 +11526,20 @@ function updatePageTranslations() {
     if (titleEl) {
       titleEl.textContent = t(resolvedTitleKey);
     }
+
+    const subtitleEl = document.querySelector(`[data-category="${category}"] .category-subtitle`);
+    if (subtitleEl) {
+      const subtitle = t(`${key}.subtitle`);
+      if (subtitle && subtitle !== `${key}.subtitle`) {
+        if (subtitle.includes('<a') || subtitle.includes('<span')) {
+          subtitleEl.innerHTML = sanitizeHTML(subtitle);
+        } else {
+          subtitleEl.textContent = subtitle;
+        }
+      }
+    }
     
-    const descEl = document.querySelector(`[data-category="${category}"] .category-description p`);
+    const descEl = document.querySelector(`[data-category="${category}"] .category-description p:not([data-blackweek-cap-status])`);
     if (descEl) {
       const desc = t(resolvedDescKey);
       if (desc) {
@@ -9262,6 +11551,10 @@ function updatePageTranslations() {
       }
     }
   });
+
+  if (isBlackWeekWindowOpen() && isBlackWeekShopMounted()) {
+    syncBlackWeekQuantityUI();
+  }
   
   // Update main subtitles
   updateMainSubtitle();
@@ -9588,7 +11881,7 @@ function updateAddonModalTranslations() {
 
 // Refresh open footer modals when language changes (footer modals follow header language)
 function refreshOpenFooterModals() {
-  const langCode = (state.language || DEFAULT_LANGUAGE).split('-')[0];
+  const langCode = getShortLanguageCode();
   
   if (DOM.termsModal && DOM.termsModal.style.display === 'flex') {
     if (state.currentModalType === 'terms' && state.currentModalTab) {
@@ -9624,6 +11917,7 @@ function refreshOpenFooterModals() {
     }
     clearDataPolicySearch();
   }
+  renderBlackWeekHeaderBar();
 }
 
 // Change language and reload products
@@ -9638,7 +11932,7 @@ async function changeLanguage(languageCode) {
   setStoredLanguage(languageCode);
   
   // Update HTML lang attribute
-  document.documentElement.lang = languageCode.split('-')[0]; // 'da-DK' -> 'da'
+  document.documentElement.lang = getShortLanguageCode(languageCode);
   
   // Update language switcher UI
   updateLanguageSwitcherUI();
@@ -9764,7 +12058,7 @@ function initLanguageSwitcher() {
   
   // Set initial language and UI (run every time)
   const currentLang = state.language || DEFAULT_LANGUAGE;
-  document.documentElement.lang = currentLang.split('-')[0];
+  document.documentElement.lang = getShortLanguageCode(currentLang);
   updateLanguageSwitcherUI();
   updatePageTranslations();
   
@@ -9930,10 +12224,9 @@ function handleRejectionOption2() {
   hideCampaignRejectionModal();
   
   // Open email to support
-  const supportEmail = 'medlem@boulders.dk';
   const subject = encodeURIComponent('Campaign Purchase Issue');
   const body = encodeURIComponent('Hello,\n\nI tried to purchase a campaign membership but was told it\'s not available for my account. I believe this may be a mistake.\n\nCould you please help?\n\nThank you!');
-  window.location.href = `mailto:${supportEmail}?subject=${subject}&body=${body}`;
+  window.location.href = `mailto:${SUPPORT_EMAIL}?subject=${subject}&body=${body}`;
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -10010,9 +12303,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const hasPaymentError = paymentError || paymentStatus === 'cancelled' || paymentStatus === 'canceled';
     if (hasPaymentError) {
       console.log('[Payment Return] Payment error detected - staying on confirmation until the failed state is ready');
-      state.paymentFailed = true;
-      state.paymentConfirmed = false;
-      state.paymentPending = false;
+      setPaymentOutcome('failed');
     }
   }
   
@@ -10066,9 +12357,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Set product type for test mode - ensure state is set correctly
     state.testMode = true;
     state.testProductType = productType;
-    state.paymentConfirmed = true; // Set payment confirmed for test mode
-    state.paymentFailed = false;
-    state.paymentPending = false;
+    setPaymentOutcome('confirmed'); // test mode
     
     // Set product type for test mode
     if (productType === 'punch-card') {
@@ -10197,8 +12486,8 @@ document.addEventListener('DOMContentLoaded', () => {
         console.log('[Payment Return] Payment error detected - showing failed message immediately');
         // Ensure step 5 is shown and all other steps are hidden
         state.currentStep = TOTAL_STEPS;
-        state.paymentFailed = true;
-        
+        setPaymentOutcome('failed');
+
       // Hide all step panels immediately (use direct DOM query since cacheDom might not have run yet)
       const stepPanels = document.querySelectorAll('.step-panel');
       const step5Panel = document.getElementById('step-5');
@@ -10331,7 +12620,6 @@ function cacheDom() {
   DOM.loginFormContainer = document.querySelector('[data-login-form-container]');
   // Find form-container that contains login-status (parent of login-status)
   DOM.loginFormContainerWrapper = DOM.loginStatus?.closest('.form-container');
-  DOM.authModeToggle = null; // Removed - using button in form instead
   DOM.forgotPasswordLink = document.querySelector('[data-action="forgot-password"]');
   DOM.forgotPasswordModal = document.getElementById('forgotPasswordModal');
   DOM.forgotPasswordForm = document.getElementById('forgotPasswordForm');
@@ -10414,16 +12702,16 @@ function setupEventListeners() {
     if (DOM.privacyConsent.checked) {
       try {
         const timestamp = new Date().toISOString(); // ISO 8601 format for API
-        localStorage.setItem('boulders_privacy_consent', 'true');
-        localStorage.setItem('boulders_privacy_consent_timestamp', timestamp);
+        localStorage.setItem(PRIVACY_CONSENT_STORAGE_KEY, 'true');
+        localStorage.setItem(PRIVACY_CONSENT_TIMESTAMP_STORAGE_KEY, timestamp);
         console.log('[Privacy Consent] Saved to localStorage with timestamp:', timestamp);
       } catch (e) {
         console.warn('[Privacy Consent] Could not save to localStorage:', e);
       }
     } else {
       try {
-        localStorage.removeItem('boulders_privacy_consent');
-        localStorage.removeItem('boulders_privacy_consent_timestamp');
+        localStorage.removeItem(PRIVACY_CONSENT_STORAGE_KEY);
+        localStorage.removeItem(PRIVACY_CONSENT_TIMESTAMP_STORAGE_KEY);
         console.log('[Privacy Consent] Removed from localStorage');
       } catch (e) {
         console.warn('[Privacy Consent] Could not remove from localStorage:', e);
@@ -10436,16 +12724,16 @@ function setupEventListeners() {
     if (DOM.termsConsent.checked) {
       try {
         const timestamp = new Date().toISOString(); // ISO 8601 format for API
-        localStorage.setItem('boulders_terms_consent', 'true');
-        localStorage.setItem('boulders_terms_consent_timestamp', timestamp);
+        localStorage.setItem(TERMS_CONSENT_STORAGE_KEY, 'true');
+        localStorage.setItem(TERMS_CONSENT_TIMESTAMP_STORAGE_KEY, timestamp);
         console.log('[Terms Consent] Saved to localStorage with timestamp:', timestamp);
       } catch (e) {
         console.warn('[Terms Consent] Could not save to localStorage:', e);
       }
     } else {
       try {
-        localStorage.removeItem('boulders_terms_consent');
-        localStorage.removeItem('boulders_terms_consent_timestamp');
+        localStorage.removeItem(TERMS_CONSENT_STORAGE_KEY);
+        localStorage.removeItem(TERMS_CONSENT_TIMESTAMP_STORAGE_KEY);
         console.log('[Terms Consent] Removed from localStorage');
       } catch (e) {
         console.warn('[Terms Consent] Could not remove from localStorage:', e);
@@ -10875,15 +13163,14 @@ async function handleLoginSubmit(event) {
     const loginEmail = looksLikeEmail(identifier) ? identifier : null;
     state.authenticatedEmail = loginEmail;
 
-    // /99kr: inspect product history — block only if they've held a product
-    // carrying a blocking label (see FIRSTCLIMB_BLOCKING_LABELS).
-    if (isFirstClimbRoute()) {
+    // Guarded landing routes: inspect product history — block only if they've held a product carrying a blocking label (guard.blockingLabels).
+    if (isGuardedLandingRoute()) {
       try {
         await syncAuthenticatedCustomerState(username, loginEmail);
       } catch (syncErr) {
         console.warn('[login] customer state sync failed before firstclimb history check:', syncErr);
       }
-      const guard = await runFirstclimbGuard('login');
+      const guard = await runLandingGuard('login');
       if (guard.blocked) return;
     }
 
@@ -10900,6 +13187,16 @@ async function handleLoginSubmit(event) {
           state.authenticatedEmail = customerData.email;
         }
         console.log('[login] Customer profile loaded:', customerData);
+
+        // Black Week: recount owned punch/coffee cards so qty steppers clamp to remaining caps
+        if (isBlackWeekWindowOpen()) {
+          try {
+            await refreshBlackWeekOwnedCaps(state.customerId || customerId);
+            syncBlackWeekQuantityUI();
+          } catch (capErr) {
+            console.warn('[login] Black Week cap refresh failed:', capErr);
+          }
+        }
         
         // Get display name for toast
         let displayName = resolveAuthenticatedDisplayId({
@@ -11874,7 +14171,7 @@ function openTermsModal(termsType) {
     }
     
     // Convert language code (da-DK -> da, en-GB -> en)
-    const langCode = currentLang.split('-')[0];
+    const langCode = getShortLanguageCode(currentLang);
     const title = termsTitles[termsType] || 'Terms and Conditions';
     const content = termsContent[termsType]?.[langCode] || termsContent[termsType]?.da || '<p>Content not available.</p>';
     
@@ -11943,7 +14240,7 @@ function switchTermsTab(tabType) {
   
   // Load content for selected tab
   // Convert da-DK to da, en-GB to en for content lookup
-  const langCode = (state.language || DEFAULT_LANGUAGE).split('-')[0];
+  const langCode = getShortLanguageCode();
   const content = termsContent[tabType]?.[langCode] || termsContent[tabType]?.da || '<p>Content not available.</p>';
   
   if (termsContent[tabType]) {
@@ -12184,7 +14481,7 @@ function switchModalLanguage(modalType, lang) {
       
       // Store original content for search after language switch
       // Convert da-DK to da, en-GB to en for content lookup
-      const langCode = lang.split('-')[0];
+      const langCode = getShortLanguageCode(lang);
       const content = termsContent[currentTab]?.[langCode] || termsContent[currentTab]?.da || '';
       state.termsOriginalContent = content;
     } else {
@@ -12231,7 +14528,7 @@ function openDataPolicyModal() {
   
   updatePageTranslations();
   
-  const langCode = (state.language || DEFAULT_LANGUAGE).split('-')[0];
+  const langCode = getShortLanguageCode();
   const content = termsContent.privacy?.[langCode] || termsContent.privacy?.da || '<p>Data policy content not available.</p>';
   
   DOM.dataPolicyModalContent.innerHTML = sanitizeHTML(content);
@@ -12636,11 +14933,6 @@ function refreshLoginUI() {
     }
   }
   
-  // Hide auth mode toggle when user is logged in
-  if (DOM.authModeToggle) {
-    DOM.authModeToggle.style.display = authenticated ? 'none' : '';
-  }
-  
   // Handle section visibility based on authentication state
   const createSection = document.querySelector('[data-auth-section="create"]');
   const loginSection = document.querySelector('[data-auth-section="login"]');
@@ -12777,8 +15069,8 @@ function stopCheckoutForIdentity() {
 }
 
 async function finishSaveAccountAsExistingCustomer() {
-  if (isFirstClimbRoute()) {
-    const guard = await runFirstclimbGuard('saveAccount-preCheck');
+  if (isGuardedLandingRoute()) {
+    const guard = await runLandingGuard('saveAccount-preCheck');
     if (guard.blocked) return;
   }
   try { refreshLoginUI(); } catch (_) {}
@@ -12806,7 +15098,7 @@ async function handleSaveAccount() {
     { id: 'email', name: 'Email' },
     { id: 'phoneNumber', name: 'Phone number' },
     { id: 'password', name: 'Password' },
-  ];
+  ].filter((field) => !isSkippedBlackWeekCreateField(field.id));
   
   const missingFields = [];
   requiredFields.forEach(field => {
@@ -12942,7 +15234,7 @@ async function handleSaveAccount() {
     const privacyConsent = document.getElementById('privacyConsent');
     if (privacyConsent && privacyConsent.checked) {
       try {
-        const privacyTimestamp = localStorage.getItem('boulders_privacy_consent_timestamp');
+        const privacyTimestamp = localStorage.getItem(PRIVACY_CONSENT_TIMESTAMP_STORAGE_KEY);
         if (privacyTimestamp) {
           acceptedRegistrationTerms = privacyTimestamp;
         } else {
@@ -13036,7 +15328,7 @@ async function handleSaveAccount() {
 
     // One login before create. The old /99kr pre-check login lived here; it is not
     // repeated below, so a successful match does not call authAPI.login twice.
-    // runFirstclimbGuard still runs on that success when this is /99kr.
+    // runLandingGuard still runs on that success on guarded landing routes.
     const identityPassword = customerData.password || document.getElementById('password')?.value;
     const identity = await checkRegistrationIdentity(email, phoneCountryCode, phoneNumber);
 
@@ -13086,19 +15378,7 @@ async function handleSaveAccount() {
     console.log('[Save Account] Customer creation response:', JSON.stringify(customer, null, 2));
     
     // Track this email as used for account creation
-    if (email) {
-      state.createdEmails.add(email);
-      // Also store in localStorage for persistence across sessions
-      try {
-        const storedEmails = JSON.parse(localStorage.getItem('boulders_created_emails') || '[]');
-        if (!storedEmails.includes(email)) {
-          storedEmails.push(email);
-          localStorage.setItem('boulders_created_emails', JSON.stringify(storedEmails));
-        }
-      } catch (e) {
-        console.warn('[Save Account] Could not store email in localStorage:', e);
-      }
-    }
+    rememberCreatedEmail(email);
     
     // Extract customer ID from response
     const customerId = customer?.data?.id || customer?.id || customer?.customerId || customer?.data?.customerId;
@@ -13293,8 +15573,8 @@ async function handleSaveAccount() {
         try {
           await authAPI.login(emailVal, password, { saveTokens: true });
           await syncAuthenticatedCustomerState();
-          if (isFirstClimbRoute()) {
-            const guard = await runFirstclimbGuard('saveAccount-duplicateEmail');
+          if (isGuardedLandingRoute()) {
+            const guard = await runLandingGuard('saveAccount-duplicateEmail');
             if (guard.blocked) return;
           }
           showSaveAccountMessage('Account saved successfully! You are now logged in.', 'success');
@@ -13387,7 +15667,7 @@ function checkSaveAccountButtonState() {
     'email',
     'phoneNumber',
     'password',
-  ];
+  ].filter((fieldId) => !isSkippedBlackWeekCreateField(fieldId));
   
   let allFieldsFilled = true;
   requiredFields.forEach(fieldId => {
@@ -13559,11 +15839,10 @@ function handleLogout() {
   state.fullOrder = null;
   state.billingPeriod = '';
   state.subscriptionStartDate = null;
+  state.activationDateTouched = false;
   state.discountCode = null;
   state.discountApplied = false;
-  state.paymentFailed = false;
-  state.paymentPending = false;
-  state.paymentConfirmed = false;
+  setPaymentOutcome('none');
   state.successAnimationPlayed = false;
 
   // IMPORTANT: Reset checkout/order context so a new user never reuses
@@ -13577,8 +15856,8 @@ function handleLogout() {
   state.valueCardQuantities.clear();
   state.createdEmails.clear();
   try {
-    sessionStorage.removeItem('boulders_checkout_customer');
-    sessionStorage.removeItem('boulders_checkout_order');
+    sessionStorage.removeItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
+    sessionStorage.removeItem(CHECKOUT_ORDER_STORAGE_KEY);
   } catch (error) {
     console.warn('[checkout] Could not clear checkout session snapshots on logout:', error);
   }
@@ -13945,6 +16224,9 @@ function setupFormFieldFocus() {
 }
 
 function handleGymSearch(event) {
+  // Gyms are still loading: nothing to filter yet, so "no results" would be wrong.
+  if (document.querySelector('.gym-list .gym-skeleton')) return;
+
   const searchTerm = event.target.value.toLowerCase();
   const gymItems = document.querySelectorAll('.gym-item');
   const noResults = document.getElementById('noResults');
@@ -14338,7 +16620,7 @@ function updateActivationDatePeriodHint() {
   const pickRadio = document.getElementById('activationDatePick');
   const todayStr = getTodayLocalDateString();
   const startStr = (pickRadio?.checked && dateInput?.value) ? dateInput.value : todayStr;
-  const normalizedStart = startStr < todayStr ? todayStr : startStr;
+  const normalizedStart = clampActivationDateString(startStr);
 
   const startDate = new Date(`${normalizedStart}T12:00:00`);
   if (isNaN(startDate.getTime())) {
@@ -14557,12 +16839,14 @@ function updateActivationDateSection(category) {
     }
 
     dateInput.min = getTodayLocalDateString();
+    dateInput.max = getActivationDateMaxLocalDateString();
     if (nowRadio?.checked) {
       state.subscriptionStartDate = null;
       pickerWrap.hidden = true;
     } else {
       pickerWrap.hidden = false;
       if (dateInput.value) {
+        dateInput.value = clampActivationDateString(dateInput.value);
         state.subscriptionStartDate = dateInput.value;
       } else {
         dateInput.value = getTodayLocalDateString();
@@ -14712,6 +16996,8 @@ async function handlePlanSelection(selectedCard) {
         showBoostModal({ productsPreloaded: true });
       }, BOOST_MODAL_OPEN_DELAY_MS);
     });
+  } else if (isMembership && maybeShowBlackWeekBoostUpsell()) {
+    // Black Week coffee upsell opened; its continue/skip drives the flow
   } else {
     // Auto-advance to next step after a short delay
     setTimeout(() => {
@@ -14733,6 +17019,7 @@ function setupNewAccessStep() {
     campaign: 'Special promotional offers and limited-time campaigns. Take advantage of these exclusive deals while they last. By purchasing a campaign offer, you accept <a href="#">terms and Conditions</a>.',
     membership: 'Membership is an ongoing subscription with automatic renewal. No signup or cancellation fees. Notice period is the rest of the month + 1 month. By signing up you accept <a href="#">terms and Conditions</a>.',
     '15daypass': 'Get 15 days of unlimited access to all gyms. Perfect for trying out climbing or a short-term visit. By purchasing a 15-Day Trial Pass, you accept <a href="#">terms and Conditions</a>.',
+    blackweek: 'Black Week: buy one punch card type (max 3 per profile) and coffee cards (max 5 per profile) in the same order. By purchasing, you accept <a href="#">terms and Conditions</a>.',
     punchcard: 'You can buy 1 type of value card at a time. Each entry uses one clip on your value card. Card is valid for 12 months and does not include membership benefits. Refill within 14 days after your last clip and get 100 kr off at the gym. By purchasing a value card, you accept <a href="#">terms and Conditions</a>.'
   };
 
@@ -14818,6 +17105,8 @@ function setupNewAccessStep() {
       // Clear all punch card quantities when switching categories (but not when just re-initializing)
       // Only clear if user is actually switching categories, not during language change re-render
       state.valueCardQuantities.clear();
+      clearBlackWeekQty('punch');
+      clearBlackWeekQty('coffee');
       
       document.querySelectorAll('.plan-card').forEach(card => {
         card.classList.remove('selected', 'has-quantity', 'disabled');
@@ -14860,6 +17149,11 @@ function setupNewAccessStep() {
       const planId = card.dataset.plan;
       const categoryItem = card.closest('.category-item');
       const category = categoryItem.dataset.category;
+
+      // Black Week uses the dedicated shop UI (not plan-card selection).
+      if (category === 'blackweek') {
+        return;
+      }
       
       // Check if this card is already selected
       const isAlreadySelected = card.classList.contains('selected');
@@ -14879,6 +17173,8 @@ function setupNewAccessStep() {
       
       // Clear all punch card quantities when making a new selection
       state.valueCardQuantities.clear();
+      clearBlackWeekQty('punch');
+      clearBlackWeekQty('coffee');
       
       // Hide all quantity panels
       document.querySelectorAll('.quantity-panel').forEach(panel => {
@@ -15072,6 +17368,10 @@ function setupNewAccessStep() {
                 showBoostModal({ productsPreloaded: true });
               }, BOOST_MODAL_OPEN_DELAY_MS);
             });
+          } else if (maybeShowBlackWeekBoostUpsell()) {
+            // Black Week coffee upsell opened; its continue/skip drives the flow
+            card.style.transform = 'scale(1)';
+            card.style.boxShadow = '';
           } else {
             // Clear any pending membership navigation timeout to prevent double-clicks
             if (pendingNavigationTimeouts.membership) {
@@ -15168,7 +17468,7 @@ function switchAuthMode(mode, email = null) {
       btn.innerHTML = sanitizeHTML(`
         <span class="auth-mode-switch-text">${t('form.authSwitch.createAccount')}</span>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"></path>
+          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line>
         </svg>
       `);
     } else {
@@ -15269,6 +17569,95 @@ function handleGlobalClick(event) {
       if (addonId) toggleAddon(addonId, actionable);
       break;
     }
+    case 'bw-qty': {
+      event.preventDefault();
+      event.stopPropagation();
+      if (actionable.classList.contains('dis')) break;
+      adjustBlackWeekProductQty(
+        actionable.dataset.productId,
+        actionable.dataset.kind === 'coffee' ? 'coffee' : 'punch',
+        Number(actionable.dataset.delta) || 0
+      );
+      // At quantity 0 the minus button folds away. If it held the focus, pass
+      // that to the plus button so a keyboard user stays on the control.
+      const control = actionable.closest('.bw-q');
+      if (control?.dataset.qty === '0' && document.activeElement === actionable) {
+        control.querySelector('.plus')?.focus();
+      }
+      break;
+    }
+    case 'bw-select-segment': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekSegmentSelect(actionable.dataset.productId);
+      break;
+    }
+    case 'bw-toggle-coffee': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekToggleCoffee(actionable.dataset.productId);
+      break;
+    }
+    case 'bw-change-gym': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekChangeGym();
+      break;
+    }
+    case 'bw-see-all': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekSeeAllProducts();
+      break;
+    }
+    case 'bw-open-storefront': {
+      event.preventDefault();
+      event.stopPropagation();
+      openBlackWeekStorefront();
+      break;
+    }
+    case 'bw-upsell-add': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekUpsellAdd();
+      break;
+    }
+    case 'bw-upsell-skip': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekUpsellSkip();
+      break;
+    }
+    case 'increment-blackweek-quantity': {
+      event.stopPropagation();
+      adjustBlackWeekQuantity(
+        actionable.dataset.planId,
+        actionable.dataset.blackweekKind || 'punch',
+        1
+      );
+      break;
+    }
+    case 'decrement-blackweek-quantity': {
+      event.stopPropagation();
+      adjustBlackWeekQuantity(
+        actionable.dataset.planId,
+        actionable.dataset.blackweekKind || 'punch',
+        -1
+      );
+      break;
+    }
+    case 'bw-review-back': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekReviewBack();
+      break;
+    }
+    case 'continue-blackweek': {
+      event.preventDefault();
+      event.stopPropagation();
+      handleBlackWeekContinue();
+      break;
+    }
     case 'increment-quantity': {
       event.stopPropagation();
       const planId = actionable.dataset.planId;
@@ -15329,11 +17718,11 @@ function handleGlobalClick(event) {
         document.querySelector('[data-category="15daypass"] .plan-card.selected') ||
         document.querySelector('[data-category="freetrial"] .plan-card.selected') ||
         (state.selectedProductId && (state.dayPassSubscriptions || []).some(p => String(p.id) === String(state.selectedProductId)));
-      if (is15DayPassSelected && !state.checkoutConfirmAccepted) {
+      if (is15DayPassSelected && !state.checkoutConfirmAccepted && !state.activationDateTouched) {
         openCheckoutConfirmModal();
         break;
       }
-      handleCheckoutClick();
+      handleCheckout();
       break;
     }
     case 'continue-value-cards': {
@@ -15355,8 +17744,11 @@ function handleGlobalClick(event) {
       if (dateInput) {
         const todayStr = getTodayLocalDateString();
         dateInput.min = todayStr;
+        dateInput.max = getActivationDateMaxLocalDateString();
         if (!dateInput.value) {
           dateInput.value = todayStr;
+        } else {
+          dateInput.value = clampActivationDateString(dateInput.value);
         }
         state.subscriptionStartDate = dateInput.value;
       }
@@ -15368,14 +17760,21 @@ function handleGlobalClick(event) {
       const dateInput = document.getElementById('activationDateInput');
       const pickRadio = document.getElementById('activationDatePick');
       if (pickRadio?.checked && dateInput?.value) {
-        state.subscriptionStartDate = dateInput.value;
+        // Typed dates bypass the picker's min/max UI — clamp before committing.
+        const clamped = clampActivationDateString(dateInput.value);
+        if (clamped !== dateInput.value) dateInput.value = clamped;
+        state.subscriptionStartDate = clamped;
       } else {
         state.subscriptionStartDate = null;
       }
       closeActivationDateModal();
       if (state.currentStep === 2) {
-        nextStep();
+        // Black Week: offer the coffee upsell before advancing (freetrial/15daypass path)
+        if (!maybeShowBlackWeekBoostUpsell()) {
+          nextStep();
+        }
       } else {
+        state.activationDateTouched = true;
         // Immediately reflect the newly selected date in UI
         updatePaymentOverview();
         // If the user is editing from checkout confirmation flow, re-open confirmation
@@ -15406,14 +17805,36 @@ function handleGlobalClick(event) {
       closeCheckoutConfirmModal();
       state.checkoutConfirmPendingAfterEdit = true;
       // Reuse the same change handler so the date input is shown when needed
-      handleChangeActivationDate();
+      handleChangeActivationDate({ preferPickDate: true });
       break;
     }
     case 'checkout-confirm-continue': {
       event.preventDefault();
       state.checkoutConfirmAccepted = true;
       closeCheckoutConfirmModal();
-      handleCheckoutClick();
+      handleCheckout();
+      break;
+    }
+    case 'landing-guard-swap': {
+      event.preventDefault();
+      // The guard verdict for this page load is void: the user is buying the
+      // non-guarded standard-price product instead.
+      state.landingGuardFallback = { requested: true };
+      state.landingGuardPromise = Promise.resolve({ blocked: false });
+      const blockerModal = document.getElementById('firstclimbBlockerModal');
+      if (blockerModal) blockerModal.style.display = 'none';
+      document.querySelectorAll('[data-action="submit-checkout"]').forEach((btn) => {
+        btn.disabled = false;
+        btn.style.pointerEvents = '';
+        btn.style.opacity = '';
+      });
+      try { refreshLoginUI(); } catch (_) {}
+      const fallbackProduct = resolveGuardFallbackProduct();
+      if (fallbackProduct) {
+        applyGuardFallbackProduct(fallbackProduct);
+      }
+      // No product yet (blocked before the catalog loaded): the gym-step
+      // auto-select honors landingGuardFallback.requested and picks it there.
       break;
     }
     case 'close-activation-modal': {
@@ -16266,24 +18687,59 @@ function selectMembershipPlan(planId) {
 
 function toggleAddon(addonId, button) {
   if (!addonId) return;
-  
-  if (state.addonIds.has(addonId)) {
-    state.addonIds.delete(addonId);
-  } else {
-    state.addonIds.add(addonId);
-  }
 
   const card = button?.closest('.addon-card') || button?.closest('.plan-card');
+
+  // Black Week coffee upsell: selection and quantity move together (toggle = 0 ↔ 1+).
+  // The id arrives as a number (card click, stepper) or string (delegated
+  // dataset handler) — normalize so the Set never holds both variants.
+  const bwCoffeeProduct = findBlackWeekCatalogProductById(addonId);
+  if (bwCoffeeProduct && isBlackWeekCoffeeProduct(bwCoffeeProduct)) {
+    const numericId = getProductNumericId(addonId);
+    const wasSelected = state.addonIds.has(numericId) || state.addonIds.has(String(numericId)) || state.addonIds.has(addonId);
+    state.addonIds.delete(numericId);
+    state.addonIds.delete(String(numericId));
+    state.addonIds.delete(addonId);
+    if (!state.boostCoffeeQtys || typeof state.boostCoffeeQtys !== 'object' || Array.isArray(state.boostCoffeeQtys)) {
+      state.boostCoffeeQtys = {};
+    }
+    if (wasSelected) {
+      delete state.boostCoffeeQtys[String(numericId)];
+    } else {
+      state.addonIds.add(numericId);
+      state.boostCoffeeQtys[String(numericId)] = Math.max(1, getBoostCoffeeQty(numericId));
+    }
+    if (card && typeof card._bwRefreshQty === 'function') card._bwRefreshQty();
+  } else {
+    // Same normalization as above: the preselected free campaign product is
+    // stored under its numeric id while the delegated button handler passes a
+    // string — treat both forms as one selection.
+    const numericId = getProductNumericId(addonId);
+    const wasSelected = state.addonIds.has(addonId)
+      || state.addonIds.has(numericId)
+      || state.addonIds.has(String(numericId));
+    state.addonIds.delete(addonId);
+    if (numericId != null) {
+      state.addonIds.delete(numericId);
+      state.addonIds.delete(String(numericId));
+    }
+    if (!wasSelected) {
+      state.addonIds.add(numericId != null ? numericId : addonId);
+    }
+  }
+
   if (card) {
-    const isSelected = state.addonIds.has(addonId);
+    const isSelected = bwCoffeeProduct && isBlackWeekCoffeeProduct(bwCoffeeProduct)
+      ? state.addonIds.has(getProductNumericId(addonId))
+      : (state.addonIds.has(addonId) || state.addonIds.has(getProductNumericId(addonId)));
     card.classList.toggle('selected', isSelected);
-    
+
     // Update button text if it's a button
     if (button && button.tagName === 'BUTTON') {
       button.textContent = isSelected ? t('button.added') : t('button.addToCart');
       button.setAttribute('data-i18n-key', isSelected ? 'button.added' : 'button.addToCart');
     }
-    
+
     centerPlanCard(card);
   }
 
@@ -16314,9 +18770,12 @@ function updateAddonActionButton() {
 
 function handleAddonAction() {
   const hasSelectedAddons = state.addonIds.size > 0;
-  
+
   if (hasSelectedAddons) {
     // If addons are selected, proceed directly
+    proceedAfterAddons();
+  } else if (!BOOST_MODAL_ENABLED && isBlackWeekBoostUpsellActive()) {
+    // Black Week coffee upsell: skipping needs no confirmation dialog
     proceedAfterAddons();
   } else {
     // If no addons selected, show confirmation dialog
@@ -16560,7 +19019,7 @@ function handleEditCart() {
   updateMainSubtitle();
 }
 
-async function handleChangeActivationDate() {
+async function handleChangeActivationDate({ preferPickDate = false } = {}) {
   // Open the same activation modal in-place (no step navigation)
   const nowRadio = document.getElementById('activationDateNow');
   const pickRadio = document.getElementById('activationDatePick');
@@ -16572,10 +19031,20 @@ async function handleChangeActivationDate() {
     if (pickRadio) pickRadio.checked = true;
     if (pickerWrap) pickerWrap.hidden = false;
     if (dateInput) {
-      const todayStr = getTodayLocalDateString();
-      dateInput.min = todayStr;
-      dateInput.value = state.subscriptionStartDate < todayStr ? todayStr : state.subscriptionStartDate;
+      dateInput.min = getTodayLocalDateString();
+      dateInput.max = getActivationDateMaxLocalDateString();
+      dateInput.value = clampActivationDateString(state.subscriptionStartDate);
       state.subscriptionStartDate = dateInput.value;
+    }
+  } else if (preferPickDate) {
+    // Opened via the confirm modal's Edit: the user is here to pick a date, so
+    // preselect the date option with today prefilled. State commits on Fortsæt.
+    if (pickRadio) pickRadio.checked = true;
+    if (pickerWrap) pickerWrap.hidden = false;
+    if (dateInput) {
+      dateInput.min = getTodayLocalDateString();
+      dateInput.max = getActivationDateMaxLocalDateString();
+      dateInput.value = clampActivationDateString(dateInput.value);
     }
   } else {
     if (nowRadio) nowRadio.checked = true;
@@ -17050,13 +19519,8 @@ async function handleApplyDiscount() {
     }
 
     const subtotal = state.totals.subtotal || state.totals.cartTotal || 0;
-    let discountAmount = calculateOrderCouponDiscountKr(response, subtotal);
-    if (discountAmount <= 0 && response?.discountAmount != null) {
-      discountAmount = extractCurrencyOutKr(response.discountAmount);
-    }
-    discountAmount = capCouponDiscountKr(discountAmount, subtotal);
-    const couponDiscount = response?.couponDiscount || response?.price?.couponDiscount;
-    
+    const discountAmount = capCouponDiscountKr(deriveCouponDiscountKr(response, subtotal), subtotal);
+
     if (discountAmount > 0) {
       // Success - apply discount
       state.discountCode = discountCode;
@@ -17475,23 +19939,22 @@ function updateCartSummary() {
     }
   }
 
-  // Handle punch card selection
+  // Handle punch card selection (including Black Week punch + coffee in one cart)
   if (state.selectedProductType === 'punch-card' && state.selectedProductId) {
     state.valueCardQuantities.forEach((quantity, planId) => {
       if (quantity <= 0) return;
       
-      // Find the product by ID - check both the stored productId and planId format
-      const productId = state.selectedProductId || planId.replace('punch-', '');
+      // Resolve product from this cart line's planId (not only selectedProductId),
+      // so punch + coffee can both appear when bought together.
+      const lineProductId = typeof planId === 'string' && planId.startsWith('punch-')
+        ? planId.replace('punch-', '')
+        : planId;
       
-      // Check both regular and campaign value cards
-      const allValueCards = [
-        ...(state.valueCards || []),
-        ...(state.campaignValueCards || [])
-      ];
+      const allValueCards = getAllValueCardProducts();
       
       const valueCard = allValueCards.find(p => 
-        p.id === productId || 
-        p.id === parseInt(productId) ||
+        p.id === lineProductId || 
+        p.id === parseInt(lineProductId, 10) ||
         planId.includes(String(p.id))
       );
       
@@ -17528,11 +19991,14 @@ function updateCartSummary() {
     const addon = findAddon(addonId);
     if (!addon) return;
     const price = getAddonPrice(addon);
+    // Black Week coffee upsell carries a quantity; other addons are always 1.
+    const qty = getBoostCoffeeQty(addonId) || 1;
     addonItems.push({
       id: addon.id,
-      name: addon.name || 'Add-on',
-      amount: roundToHalfKrone(price),
+      name: (addon.name || 'Add-on') + (qty > 1 ? ` ×${qty}` : ''),
+      amount: roundToHalfKrone(price * qty),
       type: 'addon',
+      quantity: qty,
       productId: addon.id, // Store API product ID for order creation
       description: addon.externalDescription || addon.description || addon.addition?.description || '',
     });
@@ -17569,8 +20035,12 @@ function updateCartSummary() {
   // Calculate cart total (subtotal - discount) - round to half krone
   state.totals.cartTotal = roundToHalfKrone(Math.max(0, state.totals.subtotal - (state.totals.discountAmount || 0)));
 
-  // Track add_to_cart if items were added (not just updated)
-  if (newCartItemCount > previousCartItemCount && window.GTM && window.GTM.trackAddToCart) {
+  // Track add_to_cart if items were added (not just updated). Black Week sends
+  // its own add/remove events per quantity change (trackBlackWeekQtyChange),
+  // valued at the card added — this one only sees a line appear and values it
+  // at the cart total.
+  const isBlackWeekTracking = state.landingRouteConfig?.componentName === 'LandingBlackWeek';
+  if (!isBlackWeekTracking && newCartItemCount > previousCartItemCount && window.GTM && window.GTM.trackAddToCart) {
     try {
       // Only track newly added items
       const newItems = items.slice(previousCartItemCount);
@@ -17652,11 +20122,14 @@ function updateCartTotals() {
     const addon = findAddon(addonId);
     if (!addon) return;
     const price = getAddonPrice(addon);
+    // Black Week coffee upsell carries a quantity; other addons are always 1.
+    const qty = getBoostCoffeeQty(addonId) || 1;
     addonItems.push({
       id: addon.id,
-      name: addon.name || 'Add-on',
-      amount: roundToHalfKrone(price),
+      name: (addon.name || 'Add-on') + (qty > 1 ? ` ×${qty}` : ''),
+      amount: roundToHalfKrone(price * qty),
       type: 'addon',
+      quantity: qty,
     });
   });
 
@@ -17699,6 +20172,10 @@ function renderCartItems() {
   } else {
     hideCampaignWarning();
   }
+
+  // The Black Week cart has its own rows, and has them when it is empty too:
+  // every Black Week card is listed there with a quantity control.
+  if (renderBlackWeekCartRows(createProductDescriptionInfo)) return;
 
   if (!state.cartItems || !state.cartItems.length) {
     DOM.cartItems.innerHTML = '';
@@ -18595,7 +21072,8 @@ function updatePaymentOverview() {
     const label = payNowRow.querySelector('.payment-label');
     if (!label) return;
     const { isFreeFlow } = getFreeFlowCartState();
-    if (isFreeFlow) {
+    // 15-day pass is a fixed one-time price — the pro-rata explanation doesn't apply.
+    if (isFreeFlow || is15DayPass) {
       const existingWrapper = payNowRow.querySelector('.paynow-info-wrapper');
       if (existingWrapper) existingWrapper.remove();
       return;
@@ -19146,10 +21624,71 @@ function updatePaymentOverview() {
   if (DOM.payNow) {
     const amountText = formatCurrencyHalfKrone(state.totals.payNowAmount);
     DOM.payNow.textContent = isCampaignPayNowPending ? '—' : amountText;
-    
+
+    // 15-day pass campaign price: show the catalog original struck through with % off.
+    // Display only — coupon discounts keep using the subtotal/discount rows instead.
+    const paynowStack = DOM.payNow.closest('.payment-paynow-amount-stack');
+    let passWasRow = paynowStack?.querySelector('.payment-paynow-was');
+    const passProduct = currentProductForLabelCheck || productFromOrder;
+    const passCatalogKr = is15DayPass ? roundToHalfKrone(getProductPriceCents(passProduct || {}) / 100) : 0;
+    const passOriginalKr = is15DayPass && !isCampaignPayNowPending && !payNowBreakdown.hasDiscount && passCatalogKr > 0
+      ? getPlanCardOriginalPrice(passProduct, passCatalogKr)
+      : null;
+    if (paynowStack && Number.isFinite(passOriginalKr) && passOriginalKr > passCatalogKr) {
+      if (!passWasRow) {
+        passWasRow = document.createElement('span');
+        passWasRow.className = 'payment-paynow-was';
+        paynowStack.insertBefore(passWasRow, DOM.payNow);
+      }
+      const passSaveKr = roundToHalfKrone(passOriginalKr - passCatalogKr);
+      const saveLabel = (t('cart.payNowSave') || 'Save {amount} kr.')
+        .replace('{amount}', formatPriceHalfKrone(passSaveKr));
+      passWasRow.innerHTML = sanitizeHTML(
+        `<span class="price-original">${formatPriceHalfKrone(passOriginalKr)} kr.</span>` +
+        (passSaveKr > 0 ? `<span class="price-discount-badge price-discount-badge--save">${saveLabel}</span>` : '')
+      );
+      passWasRow.style.display = '';
+    } else if (passWasRow) {
+      passWasRow.style.display = 'none';
+    }
+
     // Add period after "Pay now" label but before amount
     const payNowRow = DOM.payNow.closest('.payment-overview-paynow-row');
     ensurePayNowLogicTooltip(payNowRow);
+
+    // 15-day pass: one-off purchase — wrap the label in a column stack with a
+    // "one-time amount, incl. VAT" sub-label; CSS enlarges the amount
+    // (.paynow-oneoff). Unwrapped again when a non-pass product takes over, so
+    // the period-element insertion logic never lands inside the wrapper.
+    if (payNowRow) {
+      if (is15DayPass) {
+        const labelEl = payNowRow.querySelector('.payment-label');
+        let labelStack = payNowRow.querySelector('.paynow-label-stack');
+        if (labelEl && !labelStack) {
+          labelStack = document.createElement('span');
+          labelStack.className = 'paynow-label-stack';
+          labelEl.parentNode.insertBefore(labelStack, labelEl);
+          labelStack.appendChild(labelEl);
+        }
+        let subLabelEl = payNowRow.querySelector('.paynow-sublabel');
+        if (!subLabelEl && labelStack) {
+          subLabelEl = document.createElement('span');
+          subLabelEl.className = 'paynow-sublabel';
+          labelStack.appendChild(subLabelEl);
+        }
+        if (labelEl) labelEl.textContent = (t('cart.payNow') || 'Pay now').replace(/:\s*$/, '');
+        if (subLabelEl) subLabelEl.textContent = t('cart.payNowOneOff') || 'One-time amount, incl. VAT';
+        payNowRow.classList.add('paynow-oneoff');
+      } else {
+        const labelStack = payNowRow.querySelector('.paynow-label-stack');
+        if (labelStack) {
+          const labelEl = labelStack.querySelector('.payment-label');
+          if (labelEl) payNowRow.insertBefore(labelEl, labelStack);
+          labelStack.remove();
+        }
+        payNowRow.classList.remove('paynow-oneoff');
+      }
+    }
     if (!isCampaignPayNowPending && payNowRow && billingPeriodText) {
       let periodElement = payNowRow.querySelector('.payment-label-period');
       if (!periodElement) {
@@ -19164,9 +21703,23 @@ function updatePaymentOverview() {
           label.parentNode.insertBefore(periodElement, DOM.payNow);
         }
       }
+      const activationRow = document.querySelector('.cart-activation-period');
       if (is15DayPass) {
-        periodElement.innerHTML = `(${billingPeriodText}) <button type="button" class="change-date-link" data-action="change-activation-date">${t('activationDate.change')}</button>`;
+        // Dates + change CTA live on their own line under the Hjemmehal row.
+        periodElement.textContent = '';
+        if (activationRow) {
+          activationRow.innerHTML = sanitizeHTML(
+            `<span class="activation-period-label">${t('activationDate.periodLabel')}</span>`
+            + `<span class="activation-period-dates">${billingPeriodText}</span>`
+            + `<button type="button" class="change-date-link" data-action="change-activation-date" aria-label="${t('activationDate.changeCta')}">`
+            + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            + '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'
+            + '</svg></button>'
+          );
+          activationRow.style.display = '';
+        }
       } else {
+        if (activationRow) activationRow.style.display = 'none';
         periodElement.textContent = `(${billingPeriodText})`;
       }
     } else if (payNowRow) {
@@ -19175,6 +21728,8 @@ function updatePaymentOverview() {
       if (periodElement) {
         periodElement.textContent = '';
       }
+      const activationRow = document.querySelector('.cart-activation-period');
+      if (activationRow) activationRow.style.display = 'none';
     }
     
     // Verify this matches payment window price (only if order data is available)
@@ -19335,7 +21890,8 @@ function updatePaymentOverview() {
         const addon = findAddon(addonId);
         if (addon) {
           const price = getAddonPrice(addon);
-          addonTotal += roundToHalfKrone(price);
+          const qty = getBoostCoffeeQty(addonId) || 1;
+          addonTotal += roundToHalfKrone(price * qty);
         }
       });
     }
@@ -19398,7 +21954,8 @@ function updatePaymentOverview() {
       const addon = findAddon(addonId);
       if (addon) {
         const price = getAddonPrice(addon);
-        addonTotalForLog += roundToHalfKrone(price);
+        const qty = getBoostCoffeeQty(addonId) || 1;
+        addonTotalForLog += roundToHalfKrone(price * qty);
       }
     });
   }
@@ -19461,7 +22018,8 @@ function updateDiscountDisplay() {
         const addon = findAddon(addonId);
         if (addon) {
           const price = getAddonPrice(addon);
-          items.push({ amount: price });
+          const qty = getBoostCoffeeQty(addonId) || 1;
+          items.push({ amount: price * qty });
         }
       });
       state.totals.subtotal = roundToHalfKrone(items.reduce((total, item) => total + item.amount, 0));
@@ -19519,8 +22077,10 @@ function persistOrderSnapshot(orderId) {
   try {
     const landingRoute = state.landingRouteConfig?.labelKey
       || (isFirstClimbRoute() ? 'firstclimb' : null);
-    sessionStorage.setItem('boulders_checkout_order', JSON.stringify({
+    sessionStorage.setItem(CHECKOUT_ORDER_STORAGE_KEY, JSON.stringify({
       orderId,
+      orderCreatedAt: state.orderCreatedAt,
+      orderCreatedDate: state.orderCreatedDate,
       membershipPlanId: state.membershipPlanId,
       cartItems: state.cartItems || [],
       totals: state.totals,
@@ -19545,6 +22105,8 @@ function clearStoredOrderData(reason = 'manual') {
   console.log(`[checkout] Clearing stored order data (${reason})`);
   state.order = null;
   state.orderId = null;
+  state.orderCreatedAt = null;
+  state.orderCreatedDate = null;
   state.subscriptionAttachedOrderId = null;
   state.paymentLink = null;
   state.paymentLinkGenerated = false;
@@ -19557,7 +22119,7 @@ function clearStoredOrderData(reason = 'manual') {
   };
 
   try {
-    sessionStorage.removeItem('boulders_checkout_order');
+    sessionStorage.removeItem(CHECKOUT_ORDER_STORAGE_KEY);
   } catch (error) {
     console.warn('[checkout] Could not clear order session data:', error);
   }
@@ -19573,6 +22135,9 @@ function resetOrderStateForProductChange(reason = 'product-change') {
   state.addonIds.clear();
   state.cartItems = [];
   state.valueCardQuantities.clear();
+  // A date confirmed for the previous product says nothing about the new one:
+  // the checkout confirm modal must re-appear until the user chooses again.
+  state.activationDateTouched = false;
 
   // Deselect addon cards in UI so they match cleared addonIds
   document.querySelectorAll('.addon-card.selected, .plan-card.addon-card.selected').forEach((card) => {
@@ -19594,6 +22159,8 @@ function resetOrderStateForProductChange(reason = 'product-change') {
   state.order = null;
   state.fullOrder = null;
   state.orderId = null;
+  state.orderCreatedAt = null;
+  state.orderCreatedDate = null;
   state.subscriptionAttachedOrderId = null;
   state.subscriptionStartDate = null;
   state.paymentLink = null;
@@ -19610,10 +22177,322 @@ function resetOrderStateForProductChange(reason = 'product-change') {
   updateDiscountDisplay();
 
   try {
-    sessionStorage.removeItem('boulders_checkout_order');
+    sessionStorage.removeItem(CHECKOUT_ORDER_STORAGE_KEY);
   } catch (error) {
     console.warn('[checkout] Could not clear order session data:', error);
   }
+}
+
+// Plan-id prefix → how the product behaves at checkout, on two independent
+// axes: `subscription` (attached to the order as a BRP subscription) and
+// `oneOffPayment` (non-recurring, so MobilePay may be offered). Both
+// classifiers below read this map — a new prefix is classified here, once.
+const PLAN_PREFIX_TRAITS = Object.freeze({
+  'membership-': { subscription: true, oneOffPayment: false },
+  'campaign-': { subscription: true, oneOffPayment: false },
+  'freetrial-': { subscription: true, oneOffPayment: false },
+  '15daypass-': { subscription: true, oneOffPayment: true },
+  'punch-': { subscription: false, oneOffPayment: true },
+});
+
+function planIdHasTrait(planId, trait) {
+  if (typeof planId !== 'string') return false;
+  return Object.entries(PLAN_PREFIX_TRAITS).some(
+    ([prefix, traits]) => traits[trait] && planId.startsWith(prefix)
+  );
+}
+
+/** True when cart selection is a subscription product (membership, campaign, 15-day pass, free trial), not punch-cards. */
+function isCheckoutSubscriptionPlan() {
+  const planId = state.membershipPlanId;
+  if (!planId) return false;
+  if (state.selectedProductType === 'punch-card') return false;
+  if (typeof planId === 'string' && planId.startsWith('punch-')) return false;
+  return (
+    state.selectedProductType === 'membership' ||
+    state.selectedProductType === '15daypass' ||
+    planIdHasTrait(planId, 'subscription')
+  );
+}
+
+// MobilePay rides on BRP's EPAYMENT method and is offered for one-off purchases
+// only. Memberships must stay on the card flow (/api/payment/generate-link) so
+// the PSP can register a card for recurring billing.
+const EPAYMENT_PAYMENT_METHOD_ID = 33;
+
+/**
+ * True when the cart selection is a one-off product: klippekort / kaffekort /
+ * 99kr value cards (all 'punch-card' underneath) or the non-recurring 15-day
+ * pass. Memberships, campaigns and free trials are not one-off.
+ */
+function isOneOffCartSelection() {
+  if (state.selectedProductType === 'punch-card') return true;
+  if (state.selectedProductType === '15daypass') return true;
+  return planIdHasTrait(state.membershipPlanId, 'oneOffPayment');
+}
+
+function buildBrpRequestHeaders() {
+  const token = typeof window.getAccessToken === 'function' ? window.getAccessToken() : null;
+  return {
+    'Accept-Language': getAcceptLanguageHeader(),
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+function buildBrpApiUrl(path) {
+  // '' (localhost same-origin proxy) is a valid baseUrl — don't null it.
+  return buildApiUrl({
+    baseUrl: authAPI?.baseUrl ?? '',
+    useProxy: authAPI?.useProxy ?? false,
+    path,
+  });
+}
+
+/** Payment methods BRP accepts for this specific order (?order= filters to applicable ones). */
+async function fetchApplicableOrderPaymentMethods(orderId) {
+  const businessUnitId = parseInt(state.selectedBusinessUnit, 10);
+  if (!businessUnitId || !orderId) return [];
+  const url = buildBrpApiUrl(
+    `/api/ver3/businessunits/${businessUnitId}/paymentmethods?order=${orderId}`
+  );
+  const data = await requestJson({ url, method: 'GET', headers: buildBrpRequestHeaders() });
+  return Array.isArray(data) ? data : [];
+}
+
+/**
+ * BRP requires payerAlias (the customer's mobile number) for EPAYMENT link
+ * generation — omitting it is a 403 INVALID_INPUT / FIELD_MANDATORY, verified
+ * against the live API.
+ */
+function normalizePayerAliasPhone(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') {
+    const number = raw.number ? String(raw.number).replace(/\s+/g, '') : null;
+    if (!number) return null;
+    return { number, countryCode: String(raw.countryCode || '+45') };
+  }
+  if (typeof raw !== 'string') return null;
+  const compact = raw.replace(/\s+/g, '');
+  if (!compact) return null;
+  if (compact.startsWith('+45')) return { number: compact.slice(3), countryCode: '+45' };
+  if (compact.startsWith('+')) return null; // unknown country split — don't guess
+  return { number: compact, countryCode: '+45' };
+}
+
+/**
+ * The customer creation response only exists for brand-new signups; logged-in
+ * checkouts leave `customer` null and the profile form empty, so fall through
+ * to the authenticated profile and finally a fresh profile fetch.
+ */
+async function resolveMobilePayPayerAlias(payload, customer) {
+  const direct =
+    normalizePayerAliasPhone(customer?.mobilePhone) ||
+    normalizePayerAliasPhone(state.authenticatedCustomer?.mobilePhone) ||
+    normalizePayerAliasPhone(state.authenticatedCustomer?.phone) ||
+    normalizePayerAliasPhone(payload?.customer?.phone);
+  if (direct) return direct;
+  if (!state.customerId) return null;
+  try {
+    const profile = await authAPI.getCustomer(String(state.customerId));
+    return (
+      normalizePayerAliasPhone(profile?.mobilePhone) ||
+      normalizePayerAliasPhone(profile?.phone)
+    );
+  } catch (error) {
+    console.warn('[checkout] Could not fetch customer profile for payerAlias:', error);
+    return null;
+  }
+}
+
+async function generateMobilePayPaymentLink(orderId, returnUrl, payerAlias) {
+  const url = buildBrpApiUrl('/api/ver3/services/generatelink/payment');
+  const data = await requestJson({
+    url,
+    method: 'POST',
+    headers: buildBrpRequestHeaders(),
+    body: {
+      order: orderId,
+      returnUrl,
+      paymentMethod: EPAYMENT_PAYMENT_METHOD_ID,
+      ...(payerAlias ? { payerAlias } : {}),
+    },
+  });
+  return data?.url || null;
+}
+
+// Display-name overrides for the payment chooser — BRP product names are not
+// always customer-friendly. Add new mappings here.
+const PAYMENT_CHOICE_PRODUCT_DISPLAY_NAMES = Object.freeze({
+  'Prøveperiode (15 Dage)': '15-dages pas',
+});
+
+/** "350 kr" — half-krone rounded, decimals only when the øre part is non-zero. */
+function formatPaymentChoicePrice(amountKr) {
+  const rounded = roundToHalfKrone(amountKr);
+  const hasOre = rounded % 1 !== 0;
+  const text = new Intl.NumberFormat('da-DK', {
+    minimumFractionDigits: hasOre ? 2 : 0,
+    maximumFractionDigits: hasOre ? 2 : 0,
+  }).format(rounded);
+  return `${text} kr`;
+}
+
+/** Payment chooser order summary: "{product} · {gym}" line plus a price line. */
+function buildPaymentChoiceSummary() {
+  const order = state.fullOrder;
+  const rawProductName =
+    order?.valueCardItems?.[0]?.product?.name ||
+    order?.subscriptionItems?.[0]?.product?.name ||
+    order?.articleItems?.[0]?.product?.name ||
+    state.cartItems?.[0]?.name ||
+    null;
+  const productName = rawProductName
+    ? PAYMENT_CHOICE_PRODUCT_DISPLAY_NAMES[rawProductName] || rawProductName
+    : null;
+  const rawGymName = order?.businessUnit?.name || state.selectedGymName || null;
+  const gymName = rawGymName ? String(rawGymName).replace(/^Boulders\s+/i, '') : null;
+  // Prefer the live order total, but fall through on 0: on the no-membership
+  // checkout path state.fullOrder is only re-fetched when addons exist, so for
+  // punch-card/99kr carts it can still be the just-created EMPTY order with
+  // price.amount 0 while the real total lives in cartTotal (the payment link
+  // itself is generated backend-side and was always correct).
+  let priceText = null;
+  const rawAmount = order?.price?.amount;
+  const amount = typeof rawAmount === 'object' ? rawAmount?.amount : rawAmount;
+  if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+    priceText = formatPaymentChoicePrice(amount / 100);
+  } else if (typeof state.totals?.cartTotal === 'number' && state.totals.cartTotal > 0) {
+    priceText = formatPaymentChoicePrice(state.totals.cartTotal);
+  }
+  return { productName, gymName, priceText };
+}
+
+/**
+ * One-off carts only: when BRP offers EPAYMENT (MobilePay) for this order, stop
+ * the automatic card redirect and let the user choose. Returns true when the
+ * chooser modal took over the flow; false means the caller should continue with
+ * the card redirect exactly as before. `payload`/`customer` come from
+ * handleCheckout and feed the payerAlias lookup, which runs only when MobilePay
+ * is actually clicked (it can cost a profile fetch).
+ *
+ * console.info is used for the offer decisions: unlike log/warn it is not
+ * stubbed out in production, so previews can be diagnosed without DEBUG_LOGS.
+ */
+async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payload, customer) {
+  let methods;
+  try {
+    methods = await fetchApplicableOrderPaymentMethods(state.orderId);
+  } catch (error) {
+    console.info('[checkout] Payment methods lookup failed - continuing with card flow:', error);
+    return false;
+  }
+  const mobilePayAvailable = methods.some(
+    (method) => Number(method?.id) === EPAYMENT_PAYMENT_METHOD_ID
+  );
+  console.info(
+    '[checkout] MobilePay (EPAYMENT 33) available for order:',
+    mobilePayAvailable,
+    '- methods:',
+    methods.map((m) => `${m?.id}:${m?.type || ''}`).join(', ')
+  );
+  if (!mobilePayAvailable) return false;
+
+  const modal = document.getElementById('paymentChoiceModal');
+  const cardBtn = document.getElementById('paymentChoiceCard');
+  const mobilePayBtn = document.getElementById('paymentChoiceMobilePay');
+  const closeBtn = document.getElementById('paymentChoiceModalClose');
+  if (!modal || !cardBtn || !mobilePayBtn) return false;
+
+  const orderId = state.orderId;
+  setCheckoutLoadingState(false);
+
+  const summaryEl = document.getElementById('paymentChoiceSummary');
+  if (summaryEl) {
+    const { productName, gymName, priceText } = buildPaymentChoiceSummary();
+    const productEl = document.getElementById('paymentChoiceSummaryProduct');
+    const gymEl = document.getElementById('paymentChoiceSummaryGym');
+    const priceEl = document.getElementById('paymentChoiceSummaryPrice');
+    if (productEl) productEl.textContent = productName || '';
+    if (gymEl) gymEl.textContent = gymName || '';
+    if (priceEl) priceEl.textContent = priceText || '';
+    summaryEl.hidden = !productName && !gymName && !priceText;
+  }
+
+  const setButtonsDisabled = (disabled) => {
+    cardBtn.disabled = disabled;
+    mobilePayBtn.disabled = disabled;
+  };
+
+  const redirectTo = (link) => {
+    try { persistOrderSnapshot(orderId); } catch (_) { /* snapshot is best-effort */ }
+    showToast('Redirecting to secure payment...', 'info');
+    setTimeout(() => {
+      try {
+        window.location.replace(link);
+      } catch (replaceError) {
+        try {
+          window.location.href = link;
+        } catch (hrefError) {
+          // Same recovery as the card redirect block in handleCheckout: never
+          // leave the user on a dead page with checkout silently locked.
+          console.error('[checkout] ❌ Redirect failed with href:', hrefError);
+          showToast('Failed to redirect to payment. Please contact support.', 'error');
+          state.checkoutInProgress = false;
+          setCheckoutLoadingState(false);
+          setButtonsDisabled(false);
+          modal.style.display = 'flex';
+        }
+      }
+    }, 500);
+  };
+
+  setButtonsDisabled(false);
+
+  // onclick assignment keeps the handlers idempotent when the modal is shown
+  // again after a payment retry. Both handlers disable the pair immediately so
+  // the other option cannot fire during the delayed redirect.
+  cardBtn.onclick = () => {
+    setButtonsDisabled(true);
+    modal.style.display = 'none';
+    redirectTo(cardPaymentLink);
+  };
+  mobilePayBtn.onclick = async () => {
+    setButtonsDisabled(true);
+    try {
+      const payerAlias = await resolveMobilePayPayerAlias(payload, customer);
+      if (!payerAlias) {
+        // BRP rejects EPAYMENT links without a payer phone; let its error
+        // surface in the toast below rather than hiding the button earlier.
+        console.info('[checkout] No payer phone resolved - BRP may reject the MobilePay link');
+      }
+      const returnUrl = `${getReturnUrlBase()}${window.location.pathname}?payment=return&orderId=${orderId}&via=mobilepay`;
+      const link = await generateMobilePayPaymentLink(orderId, returnUrl, payerAlias);
+      if (!link || !(link.startsWith('http://') || link.startsWith('https://'))) {
+        throw new Error('MobilePay payment link missing from response');
+      }
+      modal.style.display = 'none';
+      redirectTo(link);
+    } catch (error) {
+      console.error('[checkout] MobilePay link generation failed:', error);
+      showToast(getErrorMessage(error, 'MobilePay'), 'error');
+      setButtonsDisabled(false);
+    }
+  };
+  if (closeBtn) {
+    closeBtn.onclick = () => {
+      modal.style.display = 'none';
+      state.checkoutInProgress = false;
+      setCheckoutLoadingState(false);
+      // Drop the aborted attempt's link so no later checkout run can fall back
+      // to a link generated before the cart changed.
+      state.paymentLink = null;
+      state.paymentLinkGenerated = false;
+    };
+  }
+
+  modal.style.display = 'flex';
+  return true;
 }
 
 const MEMBERSHIP_AGE_FALLBACKS = {
@@ -19674,7 +22553,6 @@ function routeCurrentMembership() {
   return membershipAgeRoute({ buyerAge, productKind: kind });
 }
 
-const CHECKOUT_MEMBER_STORAGE_KEY = 'boulders_checkout_member';
 const PENDING_MEMBER_ID = -1;
 
 function clearStoredJuniorMember() {
@@ -21463,23 +24341,6 @@ function switchToJuniorMembership() {
   }
 }
 
-/** True when cart selection is a subscription product (membership, campaign, 15-day pass, free trial), not punch-cards. */
-function isCheckoutSubscriptionPlan() {
-  const planId = state.membershipPlanId;
-  if (!planId) return false;
-  if (state.selectedProductType === 'punch-card') return false;
-  if (typeof planId === 'string' && planId.startsWith('punch-')) return false;
-  return (
-    state.selectedProductType === 'membership' ||
-    state.selectedProductType === '15daypass' ||
-    (typeof planId === 'string' &&
-      (planId.startsWith('membership-') ||
-        planId.startsWith('campaign-') ||
-        planId.startsWith('15daypass-') ||
-        planId.startsWith('freetrial-')))
-  );
-}
-
 /**
  * Best-effort parse of amount still owed on an order (amount/currency shape varies by endpoint).
  */
@@ -21573,12 +24434,59 @@ async function retargetStoredOrder(memberId, memberKeyValue) {
   }
 }
 
+// BRP refuses payment-link generation for orders whose subscription item was
+// priced for an earlier moment (prorated start-date pricing goes stale) — seen
+// as 403 INVALID_INPUT from /api/payment/generate-link when a pre-created order
+// (e.g. from the discount flow) is reused after the user walked away for a
+// while (Sentry JOIN-BOULDERSDK-1T: 68 min and 21.5 h gaps). Only reuse an
+// order created the same local calendar day and within this age window.
+const ORDER_REUSE_MAX_AGE_MS = 30 * 60 * 1000;
+
+function isCheckoutOrderStale() {
+  if (!state.orderId) return false;
+  if (state.orderCreatedDate && state.orderCreatedDate !== getTodayLocalDateString()) return true;
+  if (state.orderCreatedAt && (Date.now() - state.orderCreatedAt) > ORDER_REUSE_MAX_AGE_MS) return true;
+  return false;
+}
+
+// Drop order-scoped state so checkout rebuilds a fresh BRP order, while keeping
+// the user's selections (plan, cart, addons, discount code) intact. The normal
+// checkout flow then re-attaches the subscription and re-applies the coupon.
+function invalidateCheckoutOrder(reason = 'stale') {
+  console.warn(`[checkout] Invalidating order ${state.orderId} (${reason})`);
+  state.orderId = null;
+  state.subscriptionAttachedOrderId = null;
+  state.subscriptionItemId = null;
+  state.orderIsOtherPayer = null;
+  state.orderMemberKey = null;
+  state.order = null;
+  state.fullOrder = null;
+  state.orderCreatedAt = null;
+  state.orderCreatedDate = null;
+  state.paymentLink = null;
+  state.paymentLinkGenerated = false;
+  state.discountApplied = false; // coupon must be re-applied to the new order
+  try {
+    sessionStorage.removeItem(CHECKOUT_ORDER_STORAGE_KEY);
+  } catch (error) {
+    console.warn('[checkout] Could not clear order session data:', error);
+  }
+}
+
 async function ensureOrderCreated(context = 'auto') {
   const mode = otherPayerMode();
   if (mode && !state.orderId && parkedMisalignedOrderId != null) {
     state.orderId = parkedMisalignedOrderId;
     parkedMisalignedOrderId = null;
   }
+  if (state.orderId && isCheckoutOrderStale()) {
+    const ageMinutes = state.orderCreatedAt
+      ? Math.round((Date.now() - state.orderCreatedAt) / 60000)
+      : null;
+    console.warn(`[checkout] Order ${state.orderId} is stale (${context}) - created ${state.orderCreatedDate || 'unknown date'}${ageMinutes != null ? `, ${ageMinutes} min ago` : ''} - creating a fresh order`);
+    invalidateCheckoutOrder(`stale-${context}`);
+  }
+
   if (mode) {
     let memberId;
     try {
@@ -21648,6 +24556,8 @@ async function ensureOrderCreated(context = 'auto') {
     const order = await orderAPI.createOrder(orderData);
     const createdId = order.id || order.orderId || order.data?.id || order.data?.orderId;
     state.orderId = createdId;
+    state.orderCreatedAt = Date.now();
+    state.orderCreatedDate = getTodayLocalDateString();
     state.fullOrder = order;
     if (mode && currentMemberKey() !== memberKeyAtCreate) {
       state.orderIsOtherPayer = true;
@@ -21833,10 +24743,6 @@ async function autoEnsureOrderIfReady(context = 'auto') {
   }
 }
 
-function isRateLimitError(error) {
-  return isRateLimitLikeError(error);
-}
-
 function getRetryDelayFromError(error, defaultMs = 120000) {
   // Default to 2 minutes (120 seconds) if we can't extract retryAfter.
   // Prefer error.payload (set by requestJson) over parsing error.message.
@@ -21871,10 +24777,6 @@ function getRetryDelayFromError(error, defaultMs = 120000) {
   }
 
   return defaultMs;
-}
-
-function handleCheckoutClick() {
-  handleCheckout();
 }
 
 async function handleCheckout() {
@@ -21932,12 +24834,57 @@ async function handleCheckout() {
     return;
   }
 
-  if (isFirstClimbRoute()) {
-    const initGuard = await awaitFirstclimbGuard();
+  if (isGuardedLandingRoute()) {
+    const initGuard = await awaitLandingGuard();
     if (initGuard.blocked) return;
     if (isUserAuthenticated()) {
-      const guard = await runFirstclimbGuard('checkout-pre');
+      const guard = await runLandingGuard('checkout-pre');
       if (guard.blocked) return;
+    }
+  }
+
+  // Black Week: one button. A buyer who is not logged in has their profile
+  // saved as part of this click — handleSaveAccount validates the short create
+  // form, creates the customer, and logs in (an existing email falls back to
+  // login). It shows its own messages, so when it ends without a login there
+  // is nothing to add here. It runs before the cap re-clamp below, which can
+  // then count the cards an existing customer already owns.
+  if (isBlackWeekCart() && !isUserAuthenticated()) {
+    // Only when the create form is the one on screen — in login mode the
+    // login button is the way in.
+    const createSection = document.querySelector('[data-auth-section="create"]');
+    if (createSection && createSection.offsetParent !== null) {
+      setCheckoutLoadingState(true);
+      try {
+        await handleSaveAccount();
+      } finally {
+        setCheckoutLoadingState(false);
+      }
+      if (!isUserAuthenticated()) return;
+    }
+  }
+
+  // Black Week: re-clamp punch/coffee qty against owned cards before creating the order
+  const blackWeekSelectionActive =
+    isBlackWeekWindowOpen()
+    && ((Number(state.blackWeekPunchQty) || 0) > 0 || (Number(state.blackWeekCoffeeQty) || 0) > 0);
+  if (blackWeekSelectionActive) {
+    const beforePunch = Number(state.blackWeekPunchQty) || 0;
+    const beforeCoffee = Number(state.blackWeekCoffeeQty) || 0;
+    await refreshBlackWeekOwnedCaps(state.customerId);
+    applyBlackWeekSelectionToCartState();
+    updateCartSummary();
+    const afterPunch = Number(state.blackWeekPunchQty) || 0;
+    const afterCoffee = Number(state.blackWeekCoffeeQty) || 0;
+    if (afterPunch + afterCoffee < 1) {
+      showToast(t('blackweek.cap.exhausted') || 'You have reached the Black Week limit for this profile.', 'error');
+      syncBlackWeekQuantityUI();
+      return;
+    }
+    if (afterPunch < beforePunch || afterCoffee < beforeCoffee) {
+      showToast(t('blackweek.cap.clamped') || 'Quantities were reduced to your remaining Black Week limit.', 'error');
+      syncBlackWeekQuantityUI();
+      return;
     }
   }
   
@@ -21964,8 +24911,10 @@ async function handleCheckout() {
   // Hide FAQ section when checkout starts
   updateFAQVisibility();
 
-  // GTM: Track begin_checkout event
-  if (window.GTM && window.GTM.trackBeginCheckout && state.cartItems && state.cartItems.length > 0) {
+  // GTM: Track begin_checkout event. On Black Week it fired already, on
+  // "Til kassen" (handleBlackWeekContinue) — here would be a second one.
+  const skipBeginCheckout = state.landingRouteConfig?.componentName === 'LandingBlackWeek';
+  if (!skipBeginCheckout && window.GTM && window.GTM.trackBeginCheckout && state.cartItems && state.cartItems.length > 0) {
     try {
       window.GTM.trackBeginCheckout(state.cartItems, state.totals.cartTotal, 'DKK');
     } catch (error) {
@@ -22049,8 +24998,8 @@ async function handleCheckout() {
         let acceptedRegistrationTerms = null;
         if (payload.consent?.privacy || payload.consent?.terms) {
           try {
-            const privacyTimestamp = localStorage.getItem('boulders_privacy_consent_timestamp');
-            const termsTimestamp = localStorage.getItem('boulders_terms_consent_timestamp');
+            const privacyTimestamp = localStorage.getItem(PRIVACY_CONSENT_TIMESTAMP_STORAGE_KEY);
+            const termsTimestamp = localStorage.getItem(TERMS_CONSENT_TIMESTAMP_STORAGE_KEY);
             // Use the earliest timestamp if both are present, otherwise use whichever is available
             if (privacyTimestamp && termsTimestamp) {
               acceptedRegistrationTerms = privacyTimestamp < termsTimestamp ? privacyTimestamp : termsTimestamp;
@@ -22182,8 +25131,8 @@ async function handleCheckout() {
             loggedInBeforeCreate = true;
             customerId = state.customerId || getTokenMetadata()?.username || getTokenMetadata()?.userName;
             if (customerId) state.customerId = String(customerId);
-            if (isFirstClimbRoute()) {
-              const guard = await runFirstclimbGuard('checkout-reuse');
+            if (isGuardedLandingRoute()) {
+              const guard = await runLandingGuard('checkout-reuse');
               if (guard.blocked) {
                 stopCheckoutForIdentity();
                 return;
@@ -22194,16 +25143,7 @@ async function handleCheckout() {
             customer = await authAPI.createCustomer(customerData);
 
             // Track this email as used
-            state.createdEmails.add(email);
-            try {
-              const storedEmails = JSON.parse(localStorage.getItem('boulders_created_emails') || '[]');
-              if (!storedEmails.includes(email)) {
-                storedEmails.push(email);
-                localStorage.setItem('boulders_created_emails', JSON.stringify(storedEmails));
-              }
-            } catch (e) {
-              console.warn('[checkout] Could not store email in localStorage:', e);
-            }
+            rememberCreatedEmail(email);
           } else {
             customer = await authAPI.createCustomer(customerData);
           }
@@ -22217,7 +25157,7 @@ async function handleCheckout() {
         state.customerId = customerId;
         // Store customer data in sessionStorage for payment return
         try {
-          sessionStorage.setItem('boulders_checkout_customer', JSON.stringify({
+          sessionStorage.setItem(CHECKOUT_CUSTOMER_STORAGE_KEY, JSON.stringify({
             id: customerId,
             ...buildStoredCheckoutCustomer(payload.customer),
           }));
@@ -22369,8 +25309,8 @@ async function handleCheckout() {
         }
         
         console.log('[checkout] Customer created:', customerId);
-        if (isFirstClimbRoute()) {
-          const guard = await runFirstclimbGuard('checkout-post-create');
+        if (isGuardedLandingRoute()) {
+          const guard = await runLandingGuard('checkout-post-create');
           if (guard.blocked) {
             setCheckoutLoadingState(false);
             state.checkoutInProgress = false;
@@ -22397,8 +25337,8 @@ async function handleCheckout() {
               await syncAuthenticatedCustomerState();
               customerId = state.customerId || getTokenMetadata()?.username || getTokenMetadata()?.userName;
               if (customerId) state.customerId = String(customerId);
-              if (isFirstClimbRoute()) {
-                const guard = await runFirstclimbGuard('checkout-duplicateEmail');
+              if (isGuardedLandingRoute()) {
+                const guard = await runLandingGuard('checkout-duplicateEmail');
                 if (guard.blocked) {
                   setCheckoutLoadingState(false);
                   state.checkoutInProgress = false;
@@ -22406,7 +25346,7 @@ async function handleCheckout() {
                 }
               }
               try {
-                sessionStorage.setItem('boulders_checkout_customer', JSON.stringify({
+                sessionStorage.setItem(CHECKOUT_CUSTOMER_STORAGE_KEY, JSON.stringify({
                   id: customerId,
                   ...buildStoredCheckoutCustomer(payload.customer),
                 }));
@@ -22459,9 +25399,9 @@ async function handleCheckout() {
       console.log('[checkout] User is authenticated');
     }
 
-    // /99kr: final guard once customer id is known — blocks order creation.
-    if (isFirstClimbRoute()) {
-      const guard = await runFirstclimbGuard('checkout-pre-order');
+    // Guarded landing routes: final guard once customer id is known — blocks order creation.
+    if (isGuardedLandingRoute()) {
+      const guard = await runLandingGuard('checkout-pre-order');
       if (guard.blocked) {
         setCheckoutLoadingState(false);
         state.checkoutInProgress = false;
@@ -22529,9 +25469,7 @@ async function handleCheckout() {
           
           // CRITICAL: Apply coupon BEFORE generating payment link
           // This ensures the payment portal shows the discounted price
-          const discountCodeToApply = (DOM.discountInput && DOM.discountInput.value.trim()) 
-            ? DOM.discountInput.value.trim().toUpperCase()
-            : state.discountCode;
+          const discountCodeToApply = resolveDiscountCodeToApply();
           
           // Apply discount if we have a code and an order, even if already marked as applied
           // We need to ensure it's actually on the order before generating payment link
@@ -22557,7 +25495,7 @@ async function handleCheckout() {
                   console.log('[checkout] ✅ Discount already exists on order, verifying amount...');
                   const subtotal = state.totals.subtotal || state.totals.cartTotal || 0;
                   const existingDiscountAmount = roundToHalfKrone(
-                    calculateOrderCouponDiscountKr(orderCheck, subtotal)
+                    capCouponDiscountKr(deriveCouponDiscountKr(orderCheck, subtotal), subtotal)
                   );
                   const orderTotalFromAPI = extractCurrencyOutKr(
                     orderCheck?.price?.amount ?? orderCheck?.price?.total ?? orderCheck?.price?.leftToPay
@@ -22591,11 +25529,9 @@ async function handleCheckout() {
                 console.log('[checkout] Coupon API response:', JSON.stringify(discountResponse, null, 2));
 
                 const subtotal = state.totals.subtotal || state.totals.cartTotal || 0;
-                let discountAmount = calculateOrderCouponDiscountKr(discountResponse, subtotal);
-                if (discountAmount <= 0 && discountResponse?.discountAmount != null) {
-                  discountAmount = extractCurrencyOutKr(discountResponse.discountAmount);
-                }
-                discountAmount = roundToHalfKrone(capCouponDiscountKr(discountAmount, subtotal));
+                const discountAmount = roundToHalfKrone(
+                  capCouponDiscountKr(deriveCouponDiscountKr(discountResponse, subtotal), subtotal)
+                );
 
               if (discountAmount > 0) {
                 state.discountCode = discountCodeToApply;
@@ -22815,66 +25751,13 @@ async function handleCheckout() {
             for (const addonId of addonIdsArray) {
               try {
                 // Determine if addon is a value card or article
-                // CRITICAL: Check if product ID exists in valueCards array (most reliable method)
-                // Value cards are loaded separately via /api/products/valuecards endpoint
-                const numericId = typeof addonId === 'string' ? parseInt(addonId, 10) : addonId;
-                const addon = findAddon(addonId);
-                
-                // Primary method: Check if product ID exists in valueCards (both regular and campaign)
-                // This is the most reliable since value cards come from a different API endpoint
-                const allValueCards = [
-                  ...(state.valueCards || []),
-                  ...(state.campaignValueCards || [])
-                ];
-                const isInValueCards = allValueCards.some(vc => {
-                  const vcId = typeof vc.id === 'string' ? parseInt(vc.id, 10) : vc.id;
-                  return vcId === numericId || String(vc.id) === String(addonId) || vc.id === addonId;
-                });
-                
-                // Also check allRawProducts (includes value cards before filtering)
-                const isInRawValueCards = state.allRawProducts && state.allRawProducts.some(p => {
-                  const pId = typeof p.id === 'string' ? parseInt(p.id, 10) : p.id;
-                  return (pId === numericId || String(p.id) === String(addonId) || p.id === addonId) &&
-                         (p.productType === 'VALUE_CARD' || p.productType === 'VALUECARD' || 
-                          // Check if it came from valueCards endpoint by checking if it's not a subscription
-                          (!p.priceWithInterval && !p.subscriptionInterval));
-                });
-                
-                // Secondary method: Check productType field if available
-                const hasValueCardType = addon && (
-                  addon.productType === 'VALUE_CARD' ||
-                  addon.productType === 'VALUECARD' ||
-                  (addon.product && (addon.product.productType === 'VALUE_CARD' || addon.product.productType === 'VALUECARD'))
-                );
-                
-                // Tertiary method: Check if it's from valueCards API endpoint (has value card specific fields)
-                const hasValueCardFields = addon && (
-                  addon.valueCardType !== undefined ||
-                  addon.validUntil !== undefined ||
-                  (addon.product && addon.product.valueCardType !== undefined)
-                );
-                
-                const isValueCard = isInValueCards || isInRawValueCards || hasValueCardType || hasValueCardFields;
-                
-                console.log(`[checkout] Addon ${addonId} type detection:`, {
-                  addonId,
-                  numericId,
-                  isInValueCards,
-                  isInRawValueCards,
-                  hasValueCardType,
-                  hasValueCardFields,
-                  productType: addon?.productType || addon?.product?.productType,
-                  isValueCard,
-                  valueCardsCount: state.valueCards?.length || 0,
-                  valueCardIds: state.valueCards?.map(vc => vc.id) || [],
-                  allRawProductsCount: state.allRawProducts?.length || 0
-                });
-                
+                const { addon, numericId, isValueCard } = detectValueCardAddon(addonId);
+
                 if (isValueCard) {
                   // Add as value card with additionTo link. Pass amount (cents) so API FIELD_MANDATORY is satisfied.
                   let amountCents = getAddonPriceInCents(addon);
                   if (amountCents <= 0) {
-                    const allVc = [...(state.valueCards || []), ...(state.campaignValueCards || [])];
+                    const allVc = [...(state.valueCards || []), ...(state.campaignValueCards || []), ...(state.blackWeekProducts || [])];
                     const vcProduct = allVc.find(p => p.id === numericId || String(p.id) === String(addonId));
                     const priceObj = vcProduct?.price;
                     if (priceObj != null) {
@@ -22882,8 +25765,12 @@ async function handleCheckout() {
                     }
                     if (vcProduct?.amount != null) amountCents = Math.round(Number(vcProduct.amount));
                   }
-                  console.log(`[checkout] Adding addon ${addonId} as value card (linked to subscription item ${validSubscriptionItemId}), amount: ${amountCents} cents`);
-                  await orderAPI.addValueCardItem(state.orderId, numericId, 1, validSubscriptionItemId, amountCents > 0 ? amountCents : null);
+                  // Black Week coffee upsell: one value-card item per piece (API takes qty 1)
+                  const addonQty = getBoostCoffeeQty(numericId) || 1;
+                  console.log(`[checkout] Adding addon ${addonId} as value card x${addonQty} (linked to subscription item ${validSubscriptionItemId}), amount: ${amountCents} cents`);
+                  for (let i = 0; i < addonQty; i++) {
+                    await orderAPI.addValueCardItem(state.orderId, numericId, 1, validSubscriptionItemId, amountCents > 0 ? amountCents : null);
+                  }
                 } else {
                   // Add as article with additionTo link
                   console.log(`[checkout] Adding addon ${addonId} as article (linked to subscription item ${validSubscriptionItemId})`);
@@ -23122,13 +26009,13 @@ async function handleCheckout() {
                   console.warn('[checkout] ⚠️ NOTE: This may fail with 403 if order is in a state that prevents modification');
                 
                 // Try to fix with multiple strategies
-                // Build URL for subscription endpoint
-                let subscriptionUrl;
-                if (orderAPI.useProxy) {
-                  subscriptionUrl = `${orderAPI.baseUrl}?path=/api/ver3/orders/${state.orderId}/items/subscriptions`;
-                } else {
-                  subscriptionUrl = `https://boulders.brpsystems.com/apiserver/api/ver3/orders/${state.orderId}/items/subscriptions`;
-                }
+                const subscriptionUrl = orderAPI.useProxy
+                  ? buildApiUrl({
+                      baseUrl: orderAPI.baseUrl,
+                      useProxy: orderAPI.useProxy,
+                      path: `/api/ver3/orders/${state.orderId}/items/subscriptions`,
+                    })
+                  : `https://boulders.brpsystems.com/apiserver/api/ver3/orders/${state.orderId}/items/subscriptions`;
                 
                   const fixedOrder = await orderAPI._fixBackendPricingBug(
                     state.orderId,
@@ -23371,7 +26258,7 @@ async function handleCheckout() {
           }
 
           // Report unexpected payment errors only (skip rate limits — handled as UX cooldown)
-          if (!isRateLimitError(error)) {
+          if (!isRateLimitLikeError(error)) {
             captureException(error, {
               tags: {
                 flow: 'checkout',
@@ -23389,38 +26276,47 @@ async function handleCheckout() {
           const is403Error = error.message && error.message.includes('403');
           
           if (isPaymentLinkError && is403Error) {
-            // Check if order has incorrect pricing
-            const subscriptionItem = state.fullOrder?.subscriptionItems?.[0];
-            if (subscriptionItem) {
-              const productId = subscriptionItem?.product?.id;
-              const today = new Date();
-              today.setHours(0, 0, 0, 0);
-              const startDateStr = getTodayLocalDateString();
-              const expectedPrice = orderAPI._calculateExpectedPartialMonthPrice(productId, startDateStr);
-              const verification = orderAPI._verifySubscriptionPricing(state.fullOrder, productId, expectedPrice, today);
-              
-              if (!verification.isCorrect && (!verification.priceDifference || verification.priceDifference > 100)) {
-                console.error('[checkout] ❌ PAYMENT LINK GENERATION FAILED DUE TO PRICING MISMATCH');
-                console.error('[checkout] ❌ Order has incorrect pricing - backend ignored startDate parameter');
-                console.error('[checkout] ❌ This is a backend issue that needs to be fixed on backend side');
-                console.error('[checkout] ❌ Product ID:', productId);
-                console.error('[checkout] ❌ Backend price:', verification.orderPriceDKK, 'DKK');
-                console.error('[checkout] ❌ Expected price:', verification.expectedPriceDKK || 'N/A', 'DKK');
-                
-                // Show user-friendly error message
-                showToast(
-                  'Unable to process payment due to a system issue. Please try again in a few moments or contact support.',
-                  'error'
-                );
-                
-                // Reset checkout state to allow retry
-                state.checkoutInProgress = false;
-                if (typeof setCheckoutLoadingState === 'function') {
-                  setCheckoutLoadingState(false);
+            try {
+              // Check if order has incorrect pricing
+              const subscriptionItem = state.fullOrder?.subscriptionItems?.[0];
+              if (subscriptionItem) {
+                const productId = subscriptionItem?.product?.id;
+                const today = new Date();
+                today.setHours(0, 0, 0, 0);
+                const startDateStr = getTodayLocalDateString();
+                const expectedPrice = orderAPI._calculateExpectedPartialMonthPrice(productId, startDateStr);
+                const verification = orderAPI._verifySubscriptionPricing(state.fullOrder, productId, expectedPrice, today);
+
+                if (!verification.isCorrect && (!verification.priceDifference || verification.priceDifference > 100)) {
+                  console.error('[checkout] ❌ PAYMENT LINK GENERATION FAILED DUE TO PRICING MISMATCH');
+                  console.error('[checkout] ❌ Order has incorrect pricing - backend ignored startDate parameter');
+                  console.error('[checkout] ❌ This is a backend issue that needs to be fixed on backend side');
+                  console.error('[checkout] ❌ Product ID:', productId);
+                  console.error('[checkout] ❌ Backend price:', verification.orderPriceDKK, 'DKK');
+                  console.error('[checkout] ❌ Expected price:', verification.expectedPriceDKK || 'N/A', 'DKK');
+
+                  // Show user-friendly error message
+                  showToast(
+                    'Unable to process payment due to a system issue. Please try again in a few moments or contact support.',
+                    'error'
+                  );
+
+                  // Reset checkout state to allow retry
+                  state.checkoutInProgress = false;
+                  if (typeof setCheckoutLoadingState === 'function') {
+                    setCheckoutLoadingState(false);
+                  }
+
+                  throw new Error(`Payment link generation failed due to backend pricing bug. Order price: ${verification.orderPriceDKK} DKK, Expected: ${verification.expectedPriceDKK || 'N/A'} DKK. Product ID: ${productId}. Backend ignored startDate parameter.`);
                 }
-                
-                throw new Error(`Payment link generation failed due to backend pricing bug. Order price: ${verification.orderPriceDKK} DKK, Expected: ${verification.expectedPriceDKK || 'N/A'} DKK. Product ID: ${productId}. Backend ignored startDate parameter.`);
               }
+            } finally {
+              // Whatever the 403 reason (stale start-date pricing, order state,
+              // price mismatch), this order can no longer produce a payment
+              // link. Drop it so the next checkout attempt rebuilds a fresh
+              // order instead of reusing the dead one forever
+              // (Sentry JOIN-BOULDERSDK-1T).
+              invalidateCheckoutOrder('payment-link-403');
             }
           }
           
@@ -23512,38 +26408,14 @@ async function handleCheckout() {
           for (const addonId of state.addonIds) {
             try {
               // Determine if addon is a value card or article
-              const addon = findAddon(addonId);
-              const numericId = typeof addonId === 'string' ? parseInt(addonId, 10) : addonId;
-              
-              // Check multiple sources to identify product type (consistent with membership checkout)
-              const isInValueCards = state.valueCards && state.valueCards.some(vc => {
-                const vcId = typeof vc.id === 'string' ? parseInt(vc.id, 10) : vc.id;
-                return vcId === numericId || String(vc.id) === String(addonId) || vc.id === addonId;
-              });
-              
-              // Also check allRawProducts (includes value cards before filtering)
-              const isInRawValueCards = state.allRawProducts && state.allRawProducts.some(p => {
-                const pId = typeof p.id === 'string' ? parseInt(p.id, 10) : p.id;
-                return (pId === numericId || String(p.id) === String(addonId) || p.id === addonId) &&
-                       (p.productType === 'VALUE_CARD' || p.productType === 'VALUECARD' || 
-                        (!p.priceWithInterval && !p.subscriptionInterval));
-              });
-              
-              const hasValueCardType = addon && (
-                addon.productType === 'VALUE_CARD' ||
-                addon.productType === 'VALUECARD' ||
-                (addon.product && (addon.product.productType === 'VALUE_CARD' || addon.product.productType === 'VALUECARD'))
-              );
-              const hasValueCardFields = addon && (
-                addon.valueCardType !== undefined ||
-                addon.validUntil !== undefined ||
-                (addon.product && addon.product.valueCardType !== undefined)
-              );
-              
-              const isValueCard = isInValueCards || isInRawValueCards || hasValueCardType || hasValueCardFields;
-              
+              const { numericId, isValueCard } = detectValueCardAddon(addonId);
+
               if (isValueCard) {
-                await orderAPI.addValueCardItem(state.orderId, numericId, 1, null);
+                // Black Week coffee upsell: one value-card item per piece (API takes qty 1)
+                const addonQty = getBoostCoffeeQty(numericId) || 1;
+                for (let i = 0; i < addonQty; i++) {
+                  await orderAPI.addValueCardItem(state.orderId, numericId, 1, null);
+                }
               } else {
                 await orderAPI.addArticleItem(state.orderId, numericId, null);
               }
@@ -23621,6 +26493,13 @@ async function handleCheckout() {
           }
         } catch (error) {
           console.error('[checkout] Failed to generate payment link for non-membership order:', error);
+          const is403Error = error.message && error.message.includes('403');
+          if (is403Error) {
+            // Order can no longer produce a payment link (e.g. stale pre-created
+            // order) — drop it so the next attempt rebuilds a fresh one
+            // (Sentry JOIN-BOULDERSDK-1T).
+            invalidateCheckoutOrder('payment-link-403-nonmembership');
+          }
           throw new Error('Failed to generate payment link');
         }
       }
@@ -23645,9 +26524,7 @@ async function handleCheckout() {
         console.log('[checkout] Coupon already applied, skipping duplicate application');
       } else {
         // Fallback: Apply coupon if it wasn't applied before payment link generation
-        const discountCodeToApply = (DOM.discountInput && DOM.discountInput.value.trim()) 
-          ? DOM.discountInput.value.trim().toUpperCase()
-          : state.discountCode;
+        const discountCodeToApply = resolveDiscountCodeToApply();
         
         if (discountCodeToApply && state.orderId) {
           try {
@@ -23660,10 +26537,7 @@ async function handleCheckout() {
             console.log('[checkout] Coupon API response:', JSON.stringify(discountResponse, null, 2));
             
             const subtotal = state.totals.subtotal || state.totals.cartTotal || 0;
-            let discountAmount = calculateOrderCouponDiscountKr(discountResponse, subtotal);
-            if (discountAmount <= 0 && discountResponse?.discountAmount != null) {
-              discountAmount = extractCurrencyOutKr(discountResponse.discountAmount);
-            }
+            let discountAmount = deriveCouponDiscountKr(discountResponse, subtotal);
 
             if (!discountAmount) {
               try {
@@ -23758,7 +26632,11 @@ async function handleCheckout() {
         // Show error message for actual errors
         showToast(getErrorMessage(error, 'Adding items'), 'error');
       }
-      
+
+      // Allow the user to retry — without this, the checkoutInProgress guard at
+      // the top of handleCheckout silently swallows every subsequent click
+      // (Sentry JOIN-BOULDERSDK-1T left users permanently stuck).
+      state.checkoutInProgress = false;
       setCheckoutLoadingState(false);
       return;
     }
@@ -23828,7 +26706,7 @@ async function handleCheckout() {
         await finalizePreliminaryZeroBalanceOrder(state.orderId, 'checkout-free-flow');
       }
       // Mark as confirmed so success-page guards do not trigger intermediate navigation artifacts.
-      state.paymentConfirmed = true;
+      setPaymentOutcome('confirmed');
       state.checkoutInProgress = false;
       updateFAQVisibility();
       setCheckoutLoadingState(false);
@@ -23847,6 +26725,12 @@ async function handleCheckout() {
       state.checkoutInProgress = false;
       setCheckoutLoadingState(false);
     } else if (hasTrustedPaymentRedirect) {
+      // One-off carts may also pay with MobilePay when BRP offers EPAYMENT for
+      // this order; the chooser modal owns the redirect from here if shown.
+      if (isOneOffCartSelection()) {
+        const choiceShown = await offerMobilePayChoiceIfAvailable(effectivePaymentLink, payload, customer);
+        if (choiceShown) return;
+      }
       // Redirect to payment provider (never to Assently)
       console.log('[checkout] ✅ Valid payment link found, redirecting to payment provider...');
       console.log('[checkout] Payment link URL:', effectivePaymentLink);
@@ -24065,8 +26949,8 @@ window.exportPaymentDiagnostics = function() {
     orderId: state.orderId,
     customerId: state.customerId,
     sessionStorage: {
-      customer: sessionStorage.getItem('boulders_checkout_customer'),
-      order: sessionStorage.getItem('boulders_checkout_order'),
+      customer: sessionStorage.getItem(CHECKOUT_CUSTOMER_STORAGE_KEY),
+      order: sessionStorage.getItem(CHECKOUT_ORDER_STORAGE_KEY),
     },
     state: {
       selectedBusinessUnit: state.selectedBusinessUnit,
@@ -24681,6 +27565,16 @@ function resolvePurchaseTrackingMetadata(order, storedOrder = null, storedCustom
   return metadata;
 }
 
+// purchase_99kr attribution must key on the FIRSTCLIMB labels specifically,
+// not the active route's guard labels — a /15dage order carries its own
+// blocking label and must never dual-fire the 99kr conversion event.
+const FIRSTCLIMB_PURCHASE_LABELS = Object.freeze(['første gang', 'firstclimb']);
+
+function productHasFirstclimbPurchaseLabel(product) {
+  const labels = Array.isArray(product?.productLabels) ? product.productLabels : [];
+  return labels.some((label) => FIRSTCLIMB_PURCHASE_LABELS.includes(normalizeGuardLabelName(label?.name)));
+}
+
 function orderHasFirstclimbBlockingProduct(order) {
   if (!order) return false;
   const lineGroups = [
@@ -24692,7 +27586,7 @@ function orderHasFirstclimbBlockingProduct(order) {
   for (const group of lineGroups) {
     if (!Array.isArray(group)) continue;
     for (const item of group) {
-      if (productHasFirstclimbBlockingLabel(item?.product)) return true;
+      if (productHasFirstclimbPurchaseLabel(item?.product)) return true;
     }
   }
   return false;
@@ -25126,7 +28020,7 @@ function trackConfirmedPurchase({ order, orderId, storedOrder = null, storedCust
 
 function readStoredCheckoutOrder() {
   try {
-    const orderData = sessionStorage.getItem('boulders_checkout_order');
+    const orderData = sessionStorage.getItem(CHECKOUT_ORDER_STORAGE_KEY);
     return orderData ? JSON.parse(orderData) : null;
   } catch (_) {
     return null;
@@ -25135,7 +28029,7 @@ function readStoredCheckoutOrder() {
 
 function readStoredCheckoutCustomer() {
   try {
-    const customerData = sessionStorage.getItem('boulders_checkout_customer');
+    const customerData = sessionStorage.getItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
     return customerData ? JSON.parse(customerData) : null;
   } catch (_) {
     return null;
@@ -25158,9 +28052,7 @@ async function loadOrderForConfirmation(orderId) {
   // But we still check for payment error params to determine if payment failed
   
   // CRITICAL: Reset payment status flags at start (only if no URL error)
-  state.paymentFailed = false;
-  state.paymentPending = false;
-  state.paymentConfirmed = false;
+  setPaymentOutcome('none');
   
   try {
     // Fix: Ensure orderId is numeric (handle cases where it might have path segments)
@@ -25180,8 +28072,8 @@ async function loadOrderForConfirmation(orderId) {
     let storedCustomer = null;
     let storedOrder = null;
     try {
-      const customerData = sessionStorage.getItem('boulders_checkout_customer');
-      const orderData = sessionStorage.getItem('boulders_checkout_order');
+      const customerData = sessionStorage.getItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
+      const orderData = sessionStorage.getItem(CHECKOUT_ORDER_STORAGE_KEY);
       if (customerData) {
         storedCustomer = JSON.parse(customerData);
         state.customerId = storedCustomer.id;
@@ -25259,9 +28151,7 @@ async function loadOrderForConfirmation(orderId) {
 
           state.orderId = orderId;
           state.order = buildOrderSummary(payload, summaryOrder, summaryCustomer);
-          state.paymentConfirmed = true;
-          state.paymentFailed = false;
-          state.paymentPending = false;
+          setPaymentOutcome('confirmed');
 
           state.currentStep = TOTAL_STEPS;
           showStep(TOTAL_STEPS);
@@ -25288,7 +28178,7 @@ async function loadOrderForConfirmation(orderId) {
         // Even if showPaymentFailedMessage fails, don't show success page
         console.error('[Payment Return] ❌ Error in inner catch handler:', innerError);
         // At minimum, navigate to step 5 and show error state
-        state.paymentFailed = true;
+        setPaymentOutcome('failed');
         state.currentStep = TOTAL_STEPS;
         showStep(TOTAL_STEPS);
         releasePaymentReturnOverlay();
@@ -25300,7 +28190,7 @@ async function loadOrderForConfirmation(orderId) {
     // If payment is not confirmed, show pending/failed right away (don't show success first)
     const initialLeftToPay = order.leftToPay?.amount ?? order.leftToPay ?? null;
     const initialOrderStatus = order.orderStatus?.name || order.status;
-    const initialIsPaid = order.orderStatus?.name === 'Betalet' || order.orderStatus?.id === 2;
+    const initialIsPaid = isOrderPaidStatus(order);
     
     console.log('[Payment Return] Initial payment check:', {
       leftToPay: initialLeftToPay,
@@ -25318,6 +28208,14 @@ async function loadOrderForConfirmation(orderId) {
     }
 
     if (initialLeftToPay !== null && initialLeftToPay > 0 && !initialIsPaid) {
+      // MobilePay (BRP's payment handler) returns without error params on an
+      // aborted payment, so an unpaid order here means failed, not settling.
+      // The card PSP signals failures via error/status params handled above.
+      if (urlParams.get('via') === 'mobilepay') {
+        console.warn('[Payment Return] ⚠️ MobilePay return with unpaid order - showing failure with retry');
+        showPaymentFailedMessage(order, orderId, null);
+        return;
+      }
       console.warn('[Payment Return] ⚠️ Payment not confirmed on initial fetch - showing pending immediately');
       showPaymentPendingMessage(order, orderId);
       return; // Don't continue with success page logic
@@ -25580,7 +28478,7 @@ async function loadOrderForConfirmation(orderId) {
     // This ensures we check the final state of the order after any updates
     const finalOrder = order; // Use the order object which may have been updated during polling
     const isPaymentConfirmed = finalOrder.leftToPay?.amount === 0 || finalOrder.leftToPay === 0;
-    const isOrderPaid = finalOrder.orderStatus?.name === 'Betalet' || finalOrder.orderStatus?.id === 2; // Assuming 2 is "Paid" status
+    const isOrderPaid = isOrderPaidStatus(finalOrder);
     
     console.log('[Payment Return] Final payment check:', {
       leftToPay: finalOrder.leftToPay?.amount || finalOrder.leftToPay,
@@ -25601,9 +28499,7 @@ async function loadOrderForConfirmation(orderId) {
     }
     
     // CRITICAL: Mark payment as confirmed to allow success page rendering
-    state.paymentConfirmed = true;
-    state.paymentFailed = false;
-    state.paymentPending = false;
+    setPaymentOutcome('confirmed');
     
     // Store full order object for payment overview (before building summary)
     state.fullOrder = order;
@@ -25687,8 +28583,8 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
   // CRITICAL: Restore cart and state from sessionStorage BEFORE showing failure page
   // This ensures cart is populated when user clicks "Try Payment Again"
   try {
-    const orderData = sessionStorage.getItem('boulders_checkout_order');
-    const customerData = sessionStorage.getItem('boulders_checkout_customer');
+    const orderData = sessionStorage.getItem(CHECKOUT_ORDER_STORAGE_KEY);
+    const customerData = sessionStorage.getItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
     
     if (orderData) {
       const storedOrder = JSON.parse(orderData);
@@ -25713,6 +28609,8 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
             state.valueCardQuantities.set(planId, quantity);
             console.log('[Payment Failed] ✅ Rebuilt valueCardQuantities:', planId, '=', quantity);
           });
+          // On the Black Week checkout the cards go back into its quantity maps.
+          adoptRestoredBlackWeekCart(punchCardItems);
         }
       }
       if (storedOrder.totals) {
@@ -25782,6 +28680,10 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
       }
       if (storedOrder.orderId) {
         state.orderId = storedOrder.orderId;
+        // Restore creation metadata so the staleness guard can tell whether this
+        // order is still valid for a payment retry (e.g. next-morning retries).
+        state.orderCreatedAt = storedOrder.orderCreatedAt || null;
+        state.orderCreatedDate = storedOrder.orderCreatedDate || null;
         console.log('[Payment Failed] ✅ Restored orderId:', state.orderId);
       }
     }
@@ -25845,9 +28747,7 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
   }
   
   // CRITICAL: Mark payment as failed FIRST to prevent success page from rendering
-  state.paymentFailed = true;
-  state.paymentConfirmed = false;
-  state.paymentPending = false;
+  setPaymentOutcome('failed');
   
   // CRITICAL: Clear order data to prevent success page from rendering
   // Don't set state.order - this prevents renderConfirmationView() from being called
@@ -25949,7 +28849,7 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
       paymentFailedTitle.className = 'payment-failed-title';
       confirmationHeader.insertBefore(paymentFailedTitle, quickStatus || reassuranceBar || failureActions || null);
     }
-    paymentFailedTitle.textContent = 'Payment Couldn\'t Be Completed';
+    paymentFailedTitle.textContent = t('confirmation.failed.title', 'Payment Couldn\'t Be Completed');
     
     // Create quick status
     if (!quickStatus) {
@@ -26041,8 +28941,8 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
           // CRITICAL: Restore cart and state from sessionStorage BEFORE navigating
           // This ensures cart is populated when showStep(4) runs
           try {
-            const orderData = sessionStorage.getItem('boulders_checkout_order');
-            const customerData = sessionStorage.getItem('boulders_checkout_customer');
+            const orderData = sessionStorage.getItem(CHECKOUT_ORDER_STORAGE_KEY);
+            const customerData = sessionStorage.getItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
             
             if (orderData) {
               const storedOrder = JSON.parse(orderData);
@@ -26068,6 +28968,8 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
                     state.valueCardQuantities.set(planId, quantity);
                     console.log('[Payment Retry] ✅ Rebuilt valueCardQuantities:', planId, '=', quantity);
                   });
+                  // On the Black Week checkout the cards go back into its quantity maps.
+                  adoptRestoredBlackWeekCart(punchCardItems);
                 }
               }
               if (storedOrder.totals) {
@@ -26208,7 +29110,7 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
           }
           
           // Reset payment failed state and navigate to step 4
-          state.paymentFailed = false;
+          setPaymentOutcome('none');
           // Clean up payment-failed-active class and inline styles before navigating
           const stepContent = document.querySelector('.step-content');
           if (stepContent) {
@@ -26278,10 +29180,9 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
         supportOption.addEventListener('click', () => {
           console.log('[Payment Failed] User clicked "Get Help"');
           // Open support email
-          const supportEmail = 'medlem@boulders.dk';
           const subject = encodeURIComponent(`Payment Issue - Order #${displayOrderId}`);
           const body = encodeURIComponent(`Hello,\n\nHej, jeg kunne ikke gennemføre købet af ordrenr. #${displayOrderId}.\n\nKan i hjælpe med at løse det?\n\nMange tak!`);
-          window.location.href = `mailto:${supportEmail}?subject=${subject}&body=${body}`;
+          window.location.href = `mailto:${SUPPORT_EMAIL}?subject=${subject}&body=${body}`;
         });
       }
     }, 100);
@@ -26352,9 +29253,7 @@ async function showPaymentFailedMessage(order, orderId, reason = null) {
 
 function showPaymentPendingMessage(order, orderId) {
   // CRITICAL: Mark payment as pending to prevent success page from rendering
-  state.paymentPending = true;
-  state.paymentConfirmed = false;
-  state.paymentFailed = false;
+  setPaymentOutcome('pending');
   
   // CRITICAL: Ensure we're on step 5 (confirmation page) before modifying elements
   // If we're not on the confirmation page yet, navigate to it first
@@ -26449,7 +29348,7 @@ function showPaymentPendingMessage(order, orderId) {
     try {
       const updatedOrder = await orderAPI.getOrder(orderId);
       const isPaymentConfirmed = updatedOrder.leftToPay?.amount === 0 || updatedOrder.leftToPay === 0;
-      const isOrderPaid = updatedOrder.orderStatus?.name === 'Betalet' || updatedOrder.orderStatus?.id === 2;
+      const isOrderPaid = isOrderPaidStatus(updatedOrder);
       
       if (isPaymentConfirmed || isOrderPaid) {
         console.log('[Payment Pending] ✅ Payment confirmed! Reloading page to show success...');
@@ -26733,7 +29632,19 @@ function syncConfirmationOrderSummary(productType, isFirstClimbFlow, apiOrder) {
       || document.querySelector('#confirmation15DayPassSection [data-summary-field="pass-type"]')?.textContent?.trim()
       || null;
   } else if (productType === 'punch-card') {
-    productName = document.querySelector('#confirmationPunchCardSection [data-summary-field="punch-card-type"]')?.textContent?.trim() || null;
+    // A mixed basket (Black Week: punch + coffee) can't be represented by the
+    // first product's name next to the whole order's total — label it with
+    // the card count instead.
+    const cardItems = apiOrder?.valueCardItems || [];
+    const distinctCardProducts = new Set(
+      cardItems.map((item) => String(item?.product?.id ?? item?.product?.name ?? 'card'))
+    );
+    if (distinctCardProducts.size > 1) {
+      const cardCount = cardItems.reduce((sum, item) => sum + (item.quantity || 1), 0);
+      productName = t('confirmation.summary.cardCount').replace('{count}', String(cardCount));
+    } else {
+      productName = document.querySelector('#confirmationPunchCardSection [data-summary-field="punch-card-type"]')?.textContent?.trim() || null;
+    }
   }
 
   let totalLabel = document.querySelector('#confirmationOrderSection [data-summary-field="order-total"]')?.textContent?.trim() || null;
@@ -26756,7 +29667,7 @@ function syncConfirmationOrderSummary(productType, isFirstClimbFlow, apiOrder) {
   let formattedDate = null;
   if (apiOrder?.createdAt || apiOrder?.created || apiOrder?.date) {
     const rawDate = apiOrder.createdAt || apiOrder.created || apiOrder.date;
-    const langCode = (state.language || DEFAULT_LANGUAGE).split('-')[0];
+    const langCode = getShortLanguageCode();
     const confirmationDateLocale = langCode === 'en' ? 'en-US' : langCode === 'de' ? 'de-DE' : 'da-DK';
     formattedDate = new Intl.DateTimeFormat(confirmationDateLocale, {
       year: 'numeric',
@@ -26905,6 +29816,14 @@ function resolveConfirmationPhone(customer, apiOrder) {
 }
 
 function renderSuccessAppDownloadSection(productType) {
+  // The app download card stays off the Black Week confirmation — the app has
+  // no surface for the campaign's punch/coffee cards. Toggled (not just set)
+  // so re-renders on the regular flows keep showing it.
+  const section = document.getElementById('successAppDownloadSection');
+  const isBlackWeekFlow = state.landingRouteConfig?.componentName === 'LandingBlackWeek';
+  if (section) section.hidden = isBlackWeekFlow;
+  if (isBlackWeekFlow) return;
+
   const iosLink = document.getElementById('downloadAppStoreBtn');
   const androidLink = document.getElementById('downloadGooglePlayBtn');
   const note = document.querySelector('.success-app-download-note');
@@ -27026,8 +29945,7 @@ function renderConfirmationView() {
     successMessage.setAttribute('data-i18n-key', messageKey);
     successMessage.textContent = t(messageKey);
   }
-  // App download card temporarily commented out in index.html
-  // renderSuccessAppDownloadSection(productType);
+  renderSuccessAppDownloadSection(productType);
 
   // Update "What happens next?" steps based on product type (use translation keys)
   const nextStep1 = document.getElementById('nextStep1');
@@ -27038,7 +29956,6 @@ function renderConfirmationView() {
   const isFreeTrialFlow = state.landingRouteConfig?.componentName === 'LandingFreeTrial';
 
   if (freetrialActivationChangeCta && freetrialActivationChangeLink) {
-    const supportEmail = 'medlem@boulders.dk';
     const supportSubject = encodeURIComponent('Change of activation date - Free Trial');
     const supportBody = encodeURIComponent([
       'Hi Boulders team,',
@@ -27054,7 +29971,7 @@ function renderConfirmationView() {
       '',
       'Thanks in advance!'
     ].join('\n'));
-    freetrialActivationChangeLink.href = `mailto:${supportEmail}?subject=${supportSubject}&body=${supportBody}`;
+    freetrialActivationChangeLink.href = `mailto:${SUPPORT_EMAIL}?subject=${supportSubject}&body=${supportBody}`;
     freetrialActivationChangeLink.setAttribute('data-i18n-key', 'confirmation.freetrial.changeActivationCta');
     freetrialActivationChangeLink.textContent = t('confirmation.freetrial.changeActivationCta');
     freetrialActivationChangeCta.style.display = isFreeTrialFlow ? '' : 'none';
@@ -27123,7 +30040,7 @@ function renderConfirmationView() {
   
   const { orderNumber, orderDate, orderTotal, memberName, memberPhone, membershipType } = DOM.confirmationFields;
 
-  const langCode = (state.language || DEFAULT_LANGUAGE).split('-')[0];
+  const langCode = getShortLanguageCode();
   const confirmationDateLocale = langCode === 'en' ? 'en-US' : langCode === 'de' ? 'de-DE' : 'da-DK';
 
   // Order number - from API only
@@ -27431,39 +30348,98 @@ function createPurchaseItemElement() {
     // Use API valueCardItems data - aggregate if multiple cards
     const valueCardItems = apiOrder?.valueCardItems || [];
     const totalQuantity = valueCardItems.reduce((sum, item) => sum + (item.quantity || 1), 0);
-    
-    if (punchCardType) {
-      // Show product name from first card, or indicate multiple types if different
-      // Remove card number from name (e.g., "Klippekort: 10 Klip (400117054549)" -> "Klippekort: 10 Klip")
-      if (valueCardItems.length > 0) {
-        let firstCardName = valueCardItems[0]?.product?.name || 'Klippekort';
-        // Remove card number in parentheses (e.g., " (400117054549)")
-        firstCardName = firstCardName.replace(/\s*\(\d+\)\s*$/, '');
-        
-        if (valueCardItems.length === 1) {
-          setConfirmationSummaryField(punchCardType, firstCardName, 'name');
-        } else {
-          setConfirmationSummaryField(punchCardType, `${firstCardName} (${valueCardItems.length} kort)`, 'name');
-        }
-      } else {
-        setConfirmationSummaryField(punchCardType, null, 'name');
+
+    // An order can hold different value-card products (Black Week: punch +
+    // coffee). Group items by product so each product gets its own line
+    // instead of the first one absorbing every card's count and price.
+    const cardAmountKr = (item) => {
+      if (!item?.price?.amount) return 0;
+      return (typeof item.price.amount === 'object' ? item.price.amount.amount : item.price.amount) / 100;
+    };
+    const cardGroups = [];
+    valueCardItems.forEach((item) => {
+      const key = String(item?.product?.id ?? item?.product?.name ?? 'card');
+      let group = cardGroups.find((g) => g.key === key);
+      if (!group) {
+        group = { key, items: [], count: 0, totalKr: 0 };
+        cardGroups.push(group);
       }
+      group.items.push(item);
+      group.count += item.quantity || 1;
+      group.totalKr += cardAmountKr(item);
+    });
+    const cardGroupName = (group) => {
+      // Remove card number in parentheses (e.g., " (400117054549)")
+      const name = (group.items[0]?.product?.name || 'Klippekort').replace(/\s*\(\d+\)\s*$/, '');
+      return group.count > 1 ? `${name} (${group.count} kort)` : name;
+    };
+
+    // One product keeps the hero row; a mixed basket renders compact line
+    // items (styling via the --list modifier), a plural eyebrow, and hides
+    // the shared Antal/Gyldig til fields — a single count is redundant next
+    // to itemized lines, and a single date would claim every card expires
+    // with the first one.
+    const isItemizedCardList = cardGroups.length > 1;
+    document.getElementById('confirmationPunchCardSection')
+      ?.classList.toggle('confirmation-order-product-panel--list', isItemizedCardList);
+    const punchEyebrow = document.querySelector('#confirmationOrderSection [data-product-eyebrow="punch-card"]');
+    if (punchEyebrow) {
+      // Order items carry slim product objects that may lack the labels
+      // isBlackWeekCoffeeProduct needs, so fall back to the name.
+      const singleProduct = cardGroups[0]?.items[0]?.product;
+      const isCoffeeOnly = !isItemizedCardList &&
+        (isBlackWeekCoffeeProduct(singleProduct) || /kaffe|coffee/i.test(singleProduct?.name || ''));
+      const eyebrowKey = isItemizedCardList
+        ? 'confirmation.eyebrow.punchcard.multi'
+        : isCoffeeOnly
+          ? 'confirmation.eyebrow.purchase'
+          : 'confirmation.eyebrow.punchcard';
+      punchEyebrow.setAttribute('data-i18n-key', eyebrowKey);
+      punchEyebrow.textContent = t(eyebrowKey);
+    }
+    if (isItemizedCardList) {
+      const memberZoneEl = document.getElementById('confirmationMemberZone');
+      memberZoneEl?.querySelector('[data-member-field="punch-card"]')?.setAttribute('hidden', '');
+      memberZoneEl?.querySelector('[data-member-field="punch-card-expiry"]')?.setAttribute('hidden', '');
+    }
+
+    if (punchCardType) {
+      setConfirmationSummaryField(
+        punchCardType,
+        cardGroups.length > 0 ? cardGroupName(cardGroups[0]) : null,
+        'name',
+      );
     }
 
     const productLinePrice = document.querySelector('#confirmationOrderSection [data-summary-field="product-line-price"]');
-    if (productLinePrice && valueCardItems.length > 0) {
-      const itemTotal = valueCardItems.reduce((sum, item) => {
-        if (!item?.price?.amount) return sum;
-        const amount = typeof item.price.amount === 'object'
-          ? item.price.amount.amount / 100
-          : item.price.amount / 100;
-        return sum + amount;
-      }, 0);
+    if (productLinePrice && cardGroups.length > 0) {
       setConfirmationSummaryField(
         productLinePrice,
-        itemTotal > 0 ? formatCurrencyHalfKrone(roundToHalfKrone(itemTotal)) : null,
+        cardGroups[0].totalKr > 0 ? formatCurrencyHalfKrone(roundToHalfKrone(cardGroups[0].totalKr)) : null,
         'number',
       );
+    }
+
+    // One extra row per additional product. Re-render safe: previous extras
+    // are removed first (renderConfirmationView runs again on language switch).
+    const basePunchRow = punchCardType?.closest('.confirmation-order-product-row');
+    if (basePunchRow?.parentElement) {
+      basePunchRow.parentElement.querySelectorAll('[data-extra-card-row]').forEach((el) => el.remove());
+      let anchorRow = basePunchRow;
+      cardGroups.slice(1).forEach((group) => {
+        const row = document.createElement('div');
+        row.className = 'confirmation-order-product-row';
+        row.setAttribute('data-extra-card-row', '');
+        row.innerHTML = sanitizeHTML(
+          '<span class="confirmation-order-product-name"></span>' +
+          '<span class="confirmation-order-product-price-wrap"><span class="confirmation-order-product-price"></span></span>'
+        );
+        row.querySelector('.confirmation-order-product-name').textContent = cardGroupName(group);
+        row.querySelector('.confirmation-order-product-price').textContent =
+          group.totalKr > 0 ? formatCurrencyHalfKrone(roundToHalfKrone(group.totalKr)) : '—';
+        anchorRow.after(row);
+        anchorRow = row;
+      });
     }
 
     if (punchCardQuantity) {
@@ -27925,7 +30901,7 @@ async function showDetailedReceipt() {
   if (businessUnit) {
     // Per BusinessUnitOut schema: companyNameForInvoice, address, company
     if (receiptSellerName) {
-      receiptSellerName.textContent = businessUnit.companyNameForInvoice || businessUnit.company?.name || businessUnit.name || 'Boulders ApS';
+      receiptSellerName.textContent = businessUnit.companyNameForInvoice || businessUnit.company?.name || businessUnit.name || RECEIPT_SELLER_FALLBACK.name;
     }
     
     if (receiptSellerAddress && businessUnit.address) {
@@ -27943,23 +30919,23 @@ async function showDetailedReceipt() {
     // CVR, Phone, Email might not be in BusinessUnitOut schema - check if available
     if (receiptSellerCVR) {
       // CVR might be in company object or business unit settings - not in schema, so use fallback
-      receiptSellerCVR.textContent = businessUnit.cvr || businessUnit.company?.cvr || '32777651'; // Fallback to known value
+      receiptSellerCVR.textContent = businessUnit.cvr || businessUnit.company?.cvr || RECEIPT_SELLER_FALLBACK.cvr;
     }
-    
+
     if (receiptSellerPhone) {
-      receiptSellerPhone.textContent = businessUnit.phone || businessUnit.contactPhone || '+45 72100019'; // Fallback
+      receiptSellerPhone.textContent = businessUnit.phone || businessUnit.contactPhone || RECEIPT_SELLER_FALLBACK.phone;
     }
-    
+
     if (receiptSellerEmail) {
-      receiptSellerEmail.textContent = businessUnit.email || businessUnit.contactEmail || 'medlem@boulders.dk'; // Fallback
+      receiptSellerEmail.textContent = businessUnit.email || businessUnit.contactEmail || RECEIPT_SELLER_FALLBACK.email;
     }
   } else {
     // Fallback to hardcoded values if business unit not available
-    if (receiptSellerName) receiptSellerName.textContent = 'Boulders ApS';
-    if (receiptSellerAddress) receiptSellerAddress.textContent = 'Graham Bells Vej 18A, 8200 Aarhus DK';
-    if (receiptSellerCVR) receiptSellerCVR.textContent = '32777651';
-    if (receiptSellerPhone) receiptSellerPhone.textContent = '+45 72100019';
-    if (receiptSellerEmail) receiptSellerEmail.textContent = 'medlem@boulders.dk';
+    if (receiptSellerName) receiptSellerName.textContent = RECEIPT_SELLER_FALLBACK.name;
+    if (receiptSellerAddress) receiptSellerAddress.textContent = RECEIPT_SELLER_FALLBACK.address;
+    if (receiptSellerCVR) receiptSellerCVR.textContent = RECEIPT_SELLER_FALLBACK.cvr;
+    if (receiptSellerPhone) receiptSellerPhone.textContent = RECEIPT_SELLER_FALLBACK.phone;
+    if (receiptSellerEmail) receiptSellerEmail.textContent = RECEIPT_SELLER_FALLBACK.email;
   }
   
   // Populate purchased items — all product types under one "Product details" heading
@@ -28113,6 +31089,7 @@ function validateForm(animate = false) {
 
   if (!skipPersonalValidation) {
     REQUIRED_FIELDS.forEach((fieldId) => {
+      if (isSkippedBlackWeekCreateField(fieldId)) return;
       const field = document.getElementById(fieldId);
       if (!field) return;
 
@@ -28320,7 +31297,86 @@ function applyFreeFlowCartUi() {
     discountSection.style.display = isFreeTrialSelected ? 'none' : '';
   }
 
+  applyBlackWeekCartUi();
+
   return { isFreeTrialSelected, isZeroTotal, isFreeFlow };
+}
+
+// The Black Week cart's own wording and rows: "I alt" for the total, the
+// saving, the pickup gym, the pay button and the note under it. Runs last in
+// applyFreeFlowCartUi(), after the regular wording is set, so it only writes on
+// the Black Week checkout and only hides its own rows everywhere else. The
+// markup is in index.html; the layout and the hidden discount code field are in
+// styles.css under body.blackweek-flow.
+function applyBlackWeekCartUi() {
+  const isBlackWeek = isBlackWeekCart();
+  const isDa = isDaFallback();
+
+  const summary = document.querySelector('[data-bw-cart-summary]');
+  const note = document.querySelector('[data-bw-cart-note]');
+  const editBtn = document.querySelector('.summary-edit-btn');
+  const editLabel = editBtn?.querySelector('[data-summary-edit-label]');
+  const mini = document.querySelector('[data-bw-mini-summary]');
+
+  if (summary) summary.hidden = !isBlackWeek;
+  if (note) note.hidden = !isBlackWeek;
+  if (editLabel) editLabel.textContent = isBlackWeek ? (isDa ? 'Ret' : 'Edit') : '';
+  if (editBtn) editBtn.setAttribute('aria-label', isBlackWeek && isDa ? 'Ret kurv' : 'Edit cart');
+  if (mini) mini.hidden = true;
+  if (!isBlackWeek) return;
+
+  // On a phone the full cart sits below a long form; this line above the form
+  // is the cart at a glance, and tapping it goes back to the picker like "Ret".
+  if (mini) {
+    const rows = getBlackWeekCartRows().filter((row) => row.quantity > 0);
+    const punchQty = rows.reduce((sum, row) => sum + (row.kind === 'punch' ? row.quantity : 0), 0);
+    const coffeeQty = rows.reduce((sum, row) => sum + (row.kind === 'coffee' ? row.quantity : 0), 0);
+    const totalKr = rows.reduce((sum, row) => sum + row.totalKr, 0);
+    const parts = [];
+    if (punchQty) parts.push(isDa ? `${punchQty} klippekort` : `${punchQty} punch card${punchQty === 1 ? '' : 's'}`);
+    if (coffeeQty) parts.push(isDa ? `${coffeeQty} kaffekort` : `${coffeeQty} coffee card${coffeeQty === 1 ? '' : 's'}`);
+    mini.hidden = !parts.length;
+    if (parts.length) {
+      mini.querySelector('[data-bw-mini-text]').textContent = `${parts.join(' + ')} · ${formatBlackWeekKr(totalKr)}`;
+      mini.querySelector('[data-bw-mini-edit]').textContent = isDa ? 'Ret' : 'Edit';
+      mini.setAttribute('aria-label', isDa ? 'Ret kurv' : 'Edit cart');
+    }
+  }
+
+  const payNowLabel = DOM.payNow?.closest('.payment-overview-paynow-row')?.querySelector('.payment-label');
+  if (payNowLabel) payNowLabel.textContent = isDa ? 'I alt' : 'Total';
+  if (DOM.checkoutBtn) DOM.checkoutBtn.textContent = isDa ? 'Gå til betaling' : 'Go to payment';
+  if (note) {
+    note.textContent = isDa
+      ? 'Du sendes videre til vores sikre betalingsudbyder.'
+      : 'You will be sent on to our secure payment provider.';
+  }
+  if (!summary) return;
+
+  // The saving is counted from the normal prices the picker strikes through.
+  const savingKr = roundToHalfKrone(getBlackWeekCartRows().reduce((sum, row) => sum + row.savingKr, 0));
+  const saving = summary.querySelector('[data-bw-cart-saving]');
+  if (saving) {
+    saving.hidden = savingKr <= 0;
+    saving.querySelector('[data-bw-cart-saving-label]').textContent = isDa ? 'Du sparer' : 'You save';
+    saving.querySelector('[data-bw-cart-saving-amount]').textContent = formatBlackWeekKr(savingKr);
+  }
+
+  // The cards are picked up at the chosen gym. It replaces the "Hjemmehal" line
+  // the regular cart prints under its first item.
+  const gymId = state.selectedGymId || state.selectedBusinessUnit;
+  const gym = gymId ? gymsWithDistances.find((candidate) => String(candidate.id) === String(gymId)) : null;
+  const gymName = String(gym?.name || state.selectedGymName || '').trim();
+  const pickup = summary.querySelector('[data-bw-cart-pickup]');
+  if (pickup) {
+    pickup.hidden = !gymName;
+    pickup.querySelector('[data-bw-cart-pickup-label]').textContent = isDa ? 'Afhentes i' : 'Pick up at';
+    pickup.querySelector('[data-bw-cart-pickup-gym]').textContent = gymName;
+    const change = pickup.querySelector('[data-bw-cart-pickup-change]');
+    change.textContent = isDa ? 'Skift' : 'Change';
+    // Read on its own by a screen reader, "Skift" needs its object.
+    change.setAttribute('aria-label', isDa ? 'Skift hal' : 'Change gym');
+  }
 }
 
 function updateCheckoutButton() {
@@ -28452,10 +31508,10 @@ function nextStep(fromStep) {
   // CRITICAL: When going from step 1 (gym selection), always go to step 2 (membership selection)
   // Never skip to any other step - this prevents navigation bugs
   if (currentStep === 1) {
-    // /99kr (LandingFirstClimb): single-product flow. Skip step 2 entirely —
-    // auto-select the firstclimb value card and jump straight to the form/checkout step.
-    if (isFirstClimbRoute()) {
-      advanceFirstClimbFromGym();
+    // Single-product landing flows (/99kr, /15dage): skip step 2 entirely —
+    // auto-select the product and jump straight to the form/checkout step.
+    if (isAutoSelectLandingRoute()) {
+      advanceSingleProductLandingFromGym();
       return;
     }
     state.currentStep = 2;
@@ -28654,9 +31710,7 @@ function nextStep(fromStep) {
         state.testProductType = productType;
         state.testFitnessMembership = isFitness;
         state.testSingleGymMembership = isSingleGym;
-        state.paymentConfirmed = true; // Set payment confirmed for test mode
-        state.paymentFailed = false;
-        state.paymentPending = false;
+        setPaymentOutcome('confirmed'); // test mode
         
         // Set product type for test mode
         if (productType === 'punch-card') {
@@ -28837,7 +31891,16 @@ function prevStep() {
 }
 
 function showStep(stepNumber) {
-  
+  renderBlackWeekHeaderBar(stepNumber);
+  // Black Week sticky CTA only belongs on the access/product step.
+  const bwBar = document.getElementById('blackWeekShopBar');
+  if (bwBar) {
+    const showBwBar = stepNumber === 2
+      && isBlackWeekWindowOpen()
+      && isBlackWeekShopMounted();
+    bwBar.hidden = !showBwBar;
+  }
+
   DOM.stepPanels.forEach((panel, index) => {
     const isActive = index + 1 === stepNumber;
     panel.classList.toggle('active', isActive);
@@ -28889,7 +31952,7 @@ function showStep(stepNumber) {
       // CRITICAL: Restore selectedBusinessUnit from sessionStorage if missing
       if (!state.selectedBusinessUnit) {
         try {
-          const orderData = sessionStorage.getItem('boulders_checkout_order');
+          const orderData = sessionStorage.getItem(CHECKOUT_ORDER_STORAGE_KEY);
           if (orderData) {
             const storedOrder = JSON.parse(orderData);
             if (storedOrder.selectedBusinessUnit) {
@@ -28936,7 +31999,7 @@ function showStep(stepNumber) {
       const needsRestore = (!state.cartItems || state.cartItems.length === 0) && state.orderId;
       if (needsRestore) {
         try {
-          const orderData = sessionStorage.getItem('boulders_checkout_order');
+          const orderData = sessionStorage.getItem(CHECKOUT_ORDER_STORAGE_KEY);
           if (orderData) {
             const storedOrder = JSON.parse(orderData);
             if (storedOrder.cartItems) {
@@ -28957,6 +32020,8 @@ function showStep(stepNumber) {
                   state.valueCardQuantities.set(planId, quantity);
                   console.log('[showStep] Step 4 - Rebuilt valueCardQuantities:', planId, '=', quantity);
                 });
+                // On the Black Week checkout the cards go back into its quantity maps.
+                adoptRestoredBlackWeekCart(punchCardItems);
               }
             }
             if (storedOrder.totals) {
@@ -29127,16 +32192,16 @@ function updateStepIndicator() {
 
   // Map state.currentStep to indicator step index
   // Default flow: Step 1 → 0 (Home Gym), Step 2 → 1 (Access), Step 4 → 2 (Send)
-  // /99kr flow: Access is hidden, so Step 1 → 0 (Home Gym), Step 4 → 1 (Send)
+  // Single-product landing flows (/99kr, /15dage): Access is hidden, so Step 1 → 0 (Home Gym), Step 4 → 1 (Send)
   // Step 3 is always skipped (Boost is hidden); Step 5 hides the indicator (handled above).
-  const firstClimbFlow = isFirstClimbRoute();
+  const singleProductFlow = isAutoSelectLandingRoute();
   let visibleCurrentIndex = -1;
   if (state.currentStep === 1) {
     visibleCurrentIndex = 0;
-  } else if (state.currentStep === 2 && !firstClimbFlow) {
+  } else if (state.currentStep === 2 && !singleProductFlow) {
     visibleCurrentIndex = 1;
   } else if (state.currentStep === 4) {
-    visibleCurrentIndex = firstClimbFlow ? 1 : 2;
+    visibleCurrentIndex = singleProductFlow ? 1 : 2;
   } else {
     // For step 5 or any other step, hide indicator (already handled above)
     return;
@@ -29336,8 +32401,12 @@ function updateNavigationButtons() {
 function updateMainSubtitle() {
   if (!DOM.mainSubtitle || !DOM.mainTitle) return;
 
+  // On Black Week the gym is where the physical cards are picked up, not a
+  // home gym, and step 1 says so.
+  const isBlackWeekFlow = state.landingRouteConfig?.componentName === 'LandingBlackWeek';
+
   const subtitles = {
-    1: t('main.subtitle.step1'),
+    1: t(isBlackWeekFlow ? 'main.subtitle.step1.bw' : 'main.subtitle.step1'),
     2: t('main.subtitle.step2'),
     3: t('main.subtitle.step3'),
     4: t('main.subtitle.step4'),
@@ -29345,12 +32414,12 @@ function updateMainSubtitle() {
   };
 
   DOM.mainSubtitle.textContent = subtitles[state.currentStep] ?? t('main.subtitle.step2');
-  
+
   // Update secondary subtitle for current step
   const secondarySubtitle = document.querySelector('.secondary-subtitle');
   if (secondarySubtitle) {
     if (state.currentStep === 1) {
-      secondarySubtitle.textContent = t('main.subtitle.step1.secondary');
+      secondarySubtitle.textContent = t(isBlackWeekFlow ? 'main.subtitle.step1.bw.secondary' : 'main.subtitle.step1.secondary');
     } else if (state.currentStep === 2) {
       secondarySubtitle.textContent = t('main.subtitle.step2.secondary');
     }
@@ -29741,14 +32810,79 @@ function findAddon(id) {
     const addon = state.subscriptionAdditions.find((addon) => String(addon.id) === String(id));
     if (addon) return addon;
   }
-  
+
   // Then check boost products
   if (Array.isArray(state.boostProducts)) {
     const boostProduct = state.boostProducts.find((product) => String(product.id) === String(id));
     if (boostProduct) return boostProduct;
   }
-  
+
   return null;
+}
+
+/**
+ * An addon is added to the order as either a value card or an article, and BRP
+ * has no single authoritative field for the distinction, so every available
+ * signal is checked. The signal breakdown is logged here so checkout logging
+ * can show why a call was routed the way it was.
+ */
+function detectValueCardAddon(addonId) {
+  const numericId = typeof addonId === 'string' ? parseInt(addonId, 10) : addonId;
+  const addon = findAddon(addonId);
+
+  // Primary: the product id appears in the value-card catalogs (regular and
+  // campaign cards both come from the dedicated valuecards endpoint).
+  const allValueCards = [
+    ...(state.valueCards || []),
+    ...(state.campaignValueCards || []),
+    ...(state.blackWeekProducts || []),
+  ];
+  const isInValueCards = allValueCards.some(vc => {
+    const vcId = typeof vc.id === 'string' ? parseInt(vc.id, 10) : vc.id;
+    return vcId === numericId || String(vc.id) === String(addonId) || vc.id === addonId;
+  });
+
+  // Also check allRawProducts (includes value cards before filtering)
+  const isInRawValueCards = state.allRawProducts && state.allRawProducts.some(p => {
+    const pId = typeof p.id === 'string' ? parseInt(p.id, 10) : p.id;
+    return (pId === numericId || String(p.id) === String(addonId) || p.id === addonId) &&
+           (p.productType === 'VALUE_CARD' || p.productType === 'VALUECARD' ||
+            // Check if it came from valueCards endpoint by checking if it's not a subscription
+            (!p.priceWithInterval && !p.subscriptionInterval));
+  });
+
+  // Secondary method: Check productType field if available
+  const hasValueCardType = addon && (
+    addon.productType === 'VALUE_CARD' ||
+    addon.productType === 'VALUECARD' ||
+    (addon.product && (addon.product.productType === 'VALUE_CARD' || addon.product.productType === 'VALUECARD'))
+  );
+
+  // Tertiary method: Check if it's from valueCards API endpoint (has value card specific fields)
+  const hasValueCardFields = addon && (
+    addon.valueCardType !== undefined ||
+    addon.validUntil !== undefined ||
+    (addon.product && addon.product.valueCardType !== undefined)
+  );
+
+  const isValueCard = isInValueCards || isInRawValueCards || hasValueCardType || hasValueCardFields;
+
+  // Guarded so the payload (object + map) is only built when debugging.
+  if (debugEnabled) devLog(`[checkout] Addon ${addonId} type detection:`, {
+    addonId,
+    numericId,
+    isInValueCards,
+    isInRawValueCards,
+    hasValueCardType,
+    hasValueCardFields,
+    productType: addon?.productType || addon?.product?.productType,
+    isValueCard,
+    valueCardsCount: state.valueCards?.length || 0,
+    valueCardIds: state.valueCards?.map(vc => vc.id) || [],
+    allRawProductsCount: state.allRawProducts?.length || 0,
+  });
+
+  return { addon, numericId, isValueCard };
 }
 
 // Extract price from addon (handles both subscription additions and boost products)
@@ -30098,6 +33232,10 @@ function getPlanCardOriginalPrice(product, discountedPriceDKK) {
 
 function getPlanCardOriginalPriceFallbackDKK(product) {
   if (!product || isFitnessMembership(product)) return 0;
+  // Standard 15-day pass price (BRP catalog anchor; keep in sync with the
+  // regular price configured in BRP). BRP API3 sends only the discounted
+  // amount during campaigns, so the original cannot come from the API.
+  if (has15DayPassLabel(product)) return 350;
   const text = [
     product?.name,
     product?.externalDescription,
@@ -30139,14 +33277,14 @@ function restoreConsentCheckboxes() {
     // Restore privacy consent - use cached DOM element if available, otherwise query
     const privacyConsent = DOM.privacyConsent || document.getElementById('privacyConsent');
     if (privacyConsent) {
-      const savedPrivacyConsent = localStorage.getItem('boulders_privacy_consent');
+      const savedPrivacyConsent = localStorage.getItem(PRIVACY_CONSENT_STORAGE_KEY);
       if (savedPrivacyConsent === 'true') {
         privacyConsent.checked = true;
         // Ensure timestamp exists - if consent is restored but timestamp is missing, create one
         // This handles edge cases where localStorage was partially cleared
-        if (!localStorage.getItem('boulders_privacy_consent_timestamp')) {
+        if (!localStorage.getItem(PRIVACY_CONSENT_TIMESTAMP_STORAGE_KEY)) {
           const timestamp = new Date().toISOString();
-          localStorage.setItem('boulders_privacy_consent_timestamp', timestamp);
+          localStorage.setItem(PRIVACY_CONSENT_TIMESTAMP_STORAGE_KEY, timestamp);
           console.log('[Privacy Consent] Restored from localStorage, created new timestamp:', timestamp);
         } else {
           console.log('[Privacy Consent] Restored from localStorage with existing timestamp');
@@ -30159,14 +33297,14 @@ function restoreConsentCheckboxes() {
     // Restore terms consent - use cached DOM element if available, otherwise query
     const termsConsent = DOM.termsConsent || document.getElementById('termsConsent');
     if (termsConsent) {
-      const savedTermsConsent = localStorage.getItem('boulders_terms_consent');
+      const savedTermsConsent = localStorage.getItem(TERMS_CONSENT_STORAGE_KEY);
       if (savedTermsConsent === 'true') {
         termsConsent.checked = true;
         // Ensure timestamp exists - if consent is restored but timestamp is missing, create one
         // This handles edge cases where localStorage was partially cleared
-        if (!localStorage.getItem('boulders_terms_consent_timestamp')) {
+        if (!localStorage.getItem(TERMS_CONSENT_TIMESTAMP_STORAGE_KEY)) {
           const timestamp = new Date().toISOString();
-          localStorage.setItem('boulders_terms_consent_timestamp', timestamp);
+          localStorage.setItem(TERMS_CONSENT_TIMESTAMP_STORAGE_KEY, timestamp);
           console.log('[Terms Consent] Restored from localStorage, created new timestamp:', timestamp);
         } else {
           console.log('[Terms Consent] Restored from localStorage with existing timestamp');
@@ -30310,6 +33448,7 @@ const FAQ_DATA = {
   ],
   '15daypass': [
     { q: 'faq.15daypass.howItWorks.q', a: 'faq.15daypass.howItWorks.a' },
+    { q: 'faq.15daypass.activation.q', a: 'faq.15daypass.activation.a' },
     { q: 'faq.15daypass.validity.q', a: 'faq.15daypass.validity.a' },
     { q: 'faq.15daypass.access.q', a: 'faq.15daypass.access.a' }
   ],
@@ -30325,6 +33464,16 @@ const FAQ_DATA = {
     { q: 'faq.firstclimb.validity.q', a: 'faq.firstclimb.validity.a' },
     { q: 'faq.firstclimb.howToUse.q', a: 'faq.firstclimb.howToUse.a' },
     { q: 'faq.firstclimb.afterDay.q', a: 'faq.firstclimb.afterDay.a' }
+  ],
+  blackweek: [
+    { q: 'faq.blackweek.punchCard.q', a: 'faq.blackweek.punchCard.a' },
+    { q: 'faq.blackweek.coffeeCard.q', a: 'faq.blackweek.coffeeCard.a' },
+    { q: 'faq.blackweek.pickup.q', a: 'faq.blackweek.pickup.a' },
+    { q: 'faq.blackweek.caps.q', a: 'faq.blackweek.caps.a' },
+    { q: 'faq.blackweek.gift.q', a: 'faq.blackweek.gift.a' },
+    { q: 'faq.blackweek.convert.q', a: 'faq.blackweek.convert.a' },
+    { q: 'faq.blackweek.withdrawal.q', a: 'faq.blackweek.withdrawal.a' },
+    { q: 'faq.blackweek.period.q', a: 'faq.blackweek.period.a' }
   ]
 };
 
@@ -30381,6 +33530,11 @@ function getActiveFAQs() {
   // firstclimb landing route: dedicated FAQ on every visible step.
   if (state.landingRouteConfig?.componentName === 'LandingFirstClimb') {
     return ['firstclimb'];
+  }
+
+  // Black Week: campaign FAQ on the picker and the checkout; the gym FAQ stays on step 1.
+  if (state.landingRouteConfig?.componentName === 'LandingBlackWeek') {
+    return step === 1 ? ['gyms'] : ['blackweek'];
   }
 
   // Step 1: gym info only
