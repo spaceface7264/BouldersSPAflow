@@ -53,8 +53,43 @@ import {
   isGeolocationAvailable,
 } from './utils/geolocation.js';
 import { buildApiUrl, requestJson } from './utils/apiRequest.js';
+import {
+  normalizePhone,
+  classifyIdentityCheck,
+  productKind,
+  ageInYears,
+  membershipAgeRoute,
+  buildOtherUserBody,
+  buildOrderIdentity,
+  choosePricedCustomerType,
+  memberKey,
+} from './utils/registrationIdentity.js';
+import { memberAgeStatus } from './utils/memberCopy.js';
 import { sanitizeHTML } from './sanitize.js';
 import confetti from 'canvas-confetti';
+import posthog, { isPostHogEnabled, onPostHogStart } from './posthog.js';
+
+function capturePostHog(event, properties = {}) {
+  if (isPostHogEnabled) posthog.capture(event, properties);
+}
+
+const posthogCheckoutLogger = {
+  info(message, attributes) {
+    if (isPostHogEnabled && typeof posthog.logger?.info === 'function') {
+      posthog.logger.info(message, attributes);
+    }
+  },
+};
+
+// Consent can arrive after login.
+onPostHogStart(() => {
+  // Withdrawing consent reset PostHog, so identify again.
+  posthogIdentifiedCustomerId = null;
+  identifyAuthenticatedCustomer();
+});
+
+const posthogCapturedPurchaseOrderIds = new Set();
+let posthogIdentifiedCustomerId = null;
 
 /** GoActive / BRP app id for Boulders. Required so reset emails link to boulders.goactivebooking.com/resetPassword. */
 const BOULDERS_GOACTIVE_APP_ID = 416;
@@ -93,6 +128,8 @@ const CREATED_EMAILS_STORAGE_KEY = 'boulders_created_emails';
 
 /** Checkout order/customer snapshots survive the redirect to the payment portal. */
 const CHECKOUT_ORDER_STORAGE_KEY = 'boulders_checkout_order';
+const CHECKOUT_MEMBER_STORAGE_KEY = 'boulders_checkout_member';
+const CREATED_MEMBERS_STORAGE_KEY = 'boulders_created_members';
 const CHECKOUT_CUSTOMER_STORAGE_KEY = 'boulders_checkout_customer';
 
 /** Consent checkboxes persist so a returning user doesn't re-tick them. */
@@ -207,6 +244,8 @@ function capCouponDiscountKr(discountAmount, subtotal) {
 
 /** The code the user typed in the discount field wins over a previously stored code. */
 function resolveDiscountCodeToApply() {
+  // The field is hidden for memberships, so a code left from another product must not apply.
+  if (isGuardianFlowPlan()) return null;
   const typed = DOM.discountInput && DOM.discountInput.value.trim();
   return typed ? typed.toUpperCase() : state.discountCode;
 }
@@ -2010,17 +2049,11 @@ function isSkippedBlackWeekCreateField(fieldId) {
   return isBlackWeekCreateForm() && BLACK_WEEK_SKIPPED_CREATE_FIELDS.has(fieldId);
 }
 
-const PARENT_REQUIRED_FIELDS = [
-  'parentFullName',
-  'parentDateOfBirth',
-  'parentStreetAddress',
-  'parentPostalCode',
-  'parentCity',
-  'parentEmail',
-  'parentCountryCode',
-  'parentPhoneNumber',
-  'parentPassword',
-  'parentPrimaryGym',
+const MEMBER_ERROR_FIELDS = [
+  'memberFirstName',
+  'memberLastName',
+  'memberDateOfBirth',
+  'memberEmail',
 ];
 
 const CARD_FIELDS = ['cardNumber', 'expiryDate', 'cvv', 'cardholderName'];
@@ -3305,6 +3338,28 @@ class AuthAPI {
       throw error;
     }
   }
+
+  // Other-payer child. BRP returns { id, created }. Do not send { otherUserId, role }.
+  async createOtherUser(payerId, body) {
+    const url = buildApiUrl({
+      baseUrl: this.baseUrl,
+      useProxy: this.useProxy,
+      path: `/api/ver3/customers/${payerId}/otheruser`,
+    });
+    const accessToken = typeof window.getAccessToken === 'function'
+      ? window.getAccessToken()
+      : null;
+    return requestJson({
+      url,
+      method: 'POST',
+      headers: {
+        'Accept-Language': getAcceptLanguageHeader(),
+        'Content-Type': 'application/json',
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body,
+    });
+  }
 }
 
 // Step 6: Token Management Functions
@@ -3441,15 +3496,31 @@ class AuthAPI {
       sessionStorage.removeItem(TOKEN_STORAGE_KEY);
       sessionStorage.removeItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
       sessionStorage.removeItem(CHECKOUT_ORDER_STORAGE_KEY);
+      sessionStorage.removeItem(CHECKOUT_MEMBER_STORAGE_KEY);
+      sessionStorage.removeItem(CREATED_MEMBERS_STORAGE_KEY);
     } catch (error) {
       console.warn('[Step 6] Could not clear tokens from sessionStorage:', error);
     }
 
     clearCookie();
+
+    if (isPostHogEnabled) {
+      posthog.reset();
+      posthogIdentifiedCustomerId = null;
+    }
     
     // Update header auth indicator when tokens are cleared
     refreshHeaderAuthIndicator();
     
+    // An expired session has to bring the login form back. Logout and the landing guard
+    // clear customerId and update the page themselves.
+    setTimeout(() => {
+      if (isUserAuthenticated() || state.customerId == null || state.currentStep !== 4) return;
+      refreshLoginUI();
+      switchAuthMode('login', state.authenticatedEmail);
+      updateMemberFormVisibility();
+    });
+
     // Dispatch event to notify React components
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('auth-state-changed'));
@@ -3621,7 +3692,7 @@ class OrderAPI {
         throw new Error(`Missing or invalid subscription product ID: ${productId}`);
       }
       
-      const subscriberId = state.customerId ? Number(state.customerId) : null;
+      const subscriberId = subscriptionSubscriberId();
       const birthDate = getSubscriberBirthDate();
       // Set start date: use override (e.g. 15-day pass future date) or today
       // Format: YYYY-MM-DD (ISO date format)
@@ -3777,7 +3848,10 @@ class OrderAPI {
           ? errorPayload
           : JSON.stringify(errorPayload);
         console.error(`[Step 7] Add subscription item error (${error.status || 'unknown'}):`, payloadText || error);
-        throw new Error(`Add subscription item failed: ${error.status || 'unknown'} - ${payloadText || error.message}`);
+        const wrapped = new Error(`Add subscription item failed: ${error.status || 'unknown'} - ${payloadText || error.message}`);
+        wrapped.status = error.status;
+        wrapped.payload = errorData || errorPayload;
+        throw wrapped;
       }
       console.log('[Step 7] Add subscription item response:', data);
 
@@ -4786,9 +4860,22 @@ class PaymentAPI {
   }
 }
 
+function subscriptionSubscriberId() {
+  if (state.orderIsOtherPayer === true && state.subscriptionUserId != null) {
+    const memberId = Number(state.subscriptionUserId);
+    return Number.isFinite(memberId) ? memberId : null;
+  }
+  return state.customerId ? Number(state.customerId) : null;
+}
+
 function getSubscriberBirthDate() {
   try {
-    const dateField = document.getElementById('dateOfBirth');
+    const dateField = state.orderIsOtherPayer === true
+      ? document.getElementById('memberDateOfBirth')
+      : document.getElementById('dateOfBirth');
+    if (state.orderIsOtherPayer === true && state.memberBirthDate && (!dateField || !dateField.value)) {
+      return state.memberBirthDate;
+    }
     if (!dateField || !dateField.value) {
       return null;
     }
@@ -7089,6 +7176,7 @@ function renderProductsFromAPI({ force = false } = {}) {
   
   // Re-setup event listeners and translations in one batched frame to avoid visible double-render.
   scheduleAccessStepRebind();
+  updateMemberFormVisibility();
 }
 
 // Step 5: Load add-ons when a membership is selected
@@ -7502,14 +7590,13 @@ async function loadCountriesFromAPI() {
       return nameA.localeCompare(nameB);
     });
     
-    // Populate both country code selectors
+    // Populate the buyer country code selector
     const countryCodeSelect = document.getElementById('countryCode');
-    const parentCountryCodeSelect = document.getElementById('parentCountryCode');
     
-    devLog('[Countries] Found selectors - countryCode:', !!countryCodeSelect, 'parentCountryCode:', !!parentCountryCodeSelect);
+    devLog('[Countries] Found selectors - countryCode:', !!countryCodeSelect);
     
-    if (!countryCodeSelect && !parentCountryCodeSelect) {
-      devWarn('[Countries] Neither selector found in DOM. Retrying in 500ms...');
+    if (!countryCodeSelect) {
+      devWarn('[Countries] countryCode selector not found in DOM. Retrying in 500ms...');
       // Retry after a delay in case DOM isn't ready yet (only retry once)
       if (!loadCountriesFromAPI.retryAttempted) {
         loadCountriesFromAPI.retryAttempted = true;
@@ -7534,17 +7621,7 @@ async function loadCountriesFromAPI() {
       devWarn('[Countries] countryCode selector not found in DOM');
     }
     
-    if (parentCountryCodeSelect) {
-      populateCountrySelector(parentCountryCodeSelect, sortedCountries);
-      devLog('[Countries] Populated parentCountryCode selector with', parentCountryCodeSelect.options.length, 'options');
-      // Add event listener to update flag when selection changes
-      parentCountryCodeSelect.addEventListener('change', () => {
-        updateCountryFlagIcon(parentCountryCodeSelect);
-      });
-    } else {
-      devWarn('[Countries] parentCountryCode selector not found in DOM');
-    }
-    
+     
     devLog('[Countries] Country selectors populated successfully');
   } catch (error) {
     devWarn('[Countries] Error loading countries from API:', error);
@@ -7957,6 +8034,35 @@ const state = {
   subscriptionItemId: null, // Subscription item ID from order - used to link addons via additionTo
   // 15-day pass: activation date (null = today, or YYYY-MM-DD string for future start)
   subscriptionStartDate: null,
+  subscriptionUserId: null,
+  orderIsOtherPayer: null,
+  orderMemberKey: null,
+  pickedMemberId: null,
+  pickedMemberFirstName: null,
+  pickedMemberLastName: null,
+  existingMembers: [],
+  existingMemberCount: 0,
+  payerSubscriptions: [],
+  payerSubscriptionsKnown: true,
+  existingMembersSettled: false,
+  addingMember: false,
+  memberPickBeforeAdd: null,
+  editingHandoffMember: false,
+  savedMemberCollapsed: false,
+  editingSavedMember: false,
+  memberBirthDate: null,
+  guardianHandoffActive: false,
+  guardianDeclarationSubject: null,
+  juniorCustomerTypeId: null,
+  studentYouthCustomerTypeId: null,
+  pricedCustomerTypes: null,
+  pricedCustomerTypesBusinessUnit: null,
+  businessUnitSettings: null,
+  businessUnitSettingsId: null,
+  ageAvoidParentalConsent: null,
+  studentYouthProductIds: [],
+  memberCheckoutBlocked: false,
+  orderAlignFailed: false,
   lastReferralLinkGeneratedEventKey: null,
   checkoutConfirmAccepted: false,
   activationDateTouched: false, // True once the user explicitly confirmed a start date from the cart's change-date modal
@@ -7971,6 +8077,7 @@ const state = {
 };
 
 let orderCreationPromise = null;
+let parkedMisalignedOrderId = null;
 let subscriptionAttachPromise = null;
 let productsLoadPromise = null;
 let tokenValidationCooldownUntil = 0;
@@ -8081,6 +8188,22 @@ function isLocalDevHost() {
   return host === 'localhost' || host === '127.0.0.1';
 }
 
+function identifyAuthenticatedCustomer() {
+  if (!isPostHogEnabled || !state.customerId || !isUserAuthenticated()) return;
+
+  const customerId = String(state.customerId);
+  if (posthogIdentifiedCustomerId === customerId) return;
+
+  // A second authenticated account in the same tab must not inherit the first account's analytics state.
+  if (posthogIdentifiedCustomerId && posthogIdentifiedCustomerId !== customerId) {
+    posthog.reset();
+  }
+
+  const email = state.authenticatedCustomer?.email || state.authenticatedEmail;
+  posthog.identify(customerId, email ? { email } : undefined);
+  posthogIdentifiedCustomerId = customerId;
+}
+
 async function syncAuthenticatedCustomerState(username = null, email = null) {
   const metadata = getTokenMetadata();
   const resolvedUsername = username || state.customerId || metadata?.username || metadata?.userName;
@@ -8103,6 +8226,7 @@ async function syncAuthenticatedCustomerState(username = null, email = null) {
       const secondsLeft = Math.ceil((customerSyncCooldownUntil - now) / 1000);
       console.log(`[Auth] Skipping customer profile refresh (cooldown ${secondsLeft}s remaining)`);
       refreshLoginUI();
+      identifyAuthenticatedCustomer();
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('auth-state-changed'));
       }
@@ -8134,6 +8258,8 @@ async function syncAuthenticatedCustomerState(username = null, email = null) {
   } else {
     refreshLoginUI();
   }
+
+  identifyAuthenticatedCustomer();
   
   // Dispatch event to notify React components of auth state change
   if (typeof window !== 'undefined') {
@@ -9866,11 +9992,95 @@ const translations = {
     'form.forgotPassword': 'Glemt adgangskode?', 'form.login': 'Log ind', 'form.createAccount': 'Opret konto', 'form.loggedInAs': 'Logget ind som', 'form.address': 'Adresse:',
     'form.firstName': 'Fornavn*', 'form.firstName.placeholder': 'Fornavn', 'form.lastName': 'Efternavn*', 'form.lastName.placeholder': 'Efternavn',
     'form.dateOfBirth': 'Fødselsdato*', 'form.streetAddress': 'Gade og husnummer*', 'form.streetAddress.placeholder': 'Gade og husnummer',
+    'form.membershipAge.buyer_under_18': 'Du skal være 18 år for at betale for medlemskabet. Bed en forælder eller værge om at logge ind og købe det.',
+    'form.membershipAge.switchToYouth': 'Skift til Student & Youth',
+    'form.membershipAge.youthUnavailable': 'Student- og ungdomsmedlemskabet findes ikke for denne hal.',
+    'form.membershipAge.loggedInUnder18': 'Du skal være 18 år for at købe. Log ud, og bed en forælder eller værge om at logge ind og købe Junior til dig.',
+    'form.membershipAge.loggedInYouth': 'Du skal være 18 år for at betale. Log ud, vælg Student & Youth, og udfyld dine egne oplysninger. Så kan en forælder eller værge overtage og betale.',
+    'form.member.emailInUse': 'Der findes allerede en profil med {email}. Tilhører den {name}, så gå til kassen igen. Ellers skal du rette e-mailen.',
+    'form.payerAge.childTitle': 'Er det barnets fødselsdato?',
+    'form.payerAge.childText': 'Den, der betaler, skal være fyldt 18 år. Vi kan flytte navn og fødselsdato til barnet, så du kan udfylde dine egne.',
+    'form.payerAge.childButton': 'Flyt til barnet',
+    'form.payerAge.moved': 'Flyttet til barnet. Udfyld nu dit eget navn og din fødselsdato.',
+    'form.payerAge.youthTitle': 'Junior er til børn under 16 år',
+    'form.payerAge.youthText': 'Er du 16 eller 17, passer Student & Youth. En forælder eller værge på mindst 18 år gennemfører købet.',
+    'form.membershipAge.choose_student_youth': 'Du er under 18 år. Skift til student- og ungdomsmedlemskabet. En værge skal gennemføre tilmeldingen.',
+    'form.membershipAge.choose_junior': 'Du er under 16 år. Skift til juniormedlemskabet. En forælder eller værge på 18 år skal købe det.',
+    'form.membershipAge.switchToJunior': 'Skift til junior',
+    'form.membershipAge.juniorUnavailable': 'Juniormedlemskabet findes ikke for denne hal.',
+    'form.student.declaration': 'Jeg er studerende og kan fremvise et gyldigt studie-ID.*',
+    'form.student.declarationRequired': 'Er du over 20 år, skal du bekræfte, at du er studerende og kan fremvise et gyldigt studie-ID.',
+    'form.membershipAge.invalid': 'Angiv fødselsdato.',
     'form.postalCode': 'Postnummer*', 'form.postalCode.placeholder': 'Postnummer', 'form.city': 'By*', 'form.city.placeholder': 'Auto', 'form.city.manualPlaceholder': 'Indtast by',
     'form.email.create': 'E-mail*', 'form.email.create.placeholder': 'Indtast din e-mail', 'form.country': 'Land', 'form.phoneNumber': 'Mobilnummer*',
     'form.phoneNumber.placeholder': '12345678', 'form.password.create': 'Adgangskode*', 'form.password.create.placeholder': 'Opret en adgangskode',
     'form.confirmPassword': 'Bekræft adgangskode*', 'form.confirmPassword.placeholder': 'Bekræft din adgangskode', 'form.saveAccount': 'Opret profil',
     'form.buyer': 'Køber', 'form.createProfile': 'NY PROFIL', 'form.parentGuardian': 'Forælder/Værge Information',
+    'form.buyerRole.title': 'Forælder eller værge',
+    'form.buyerRole.hint': 'Din konto. Du skal være fyldt 18 år, og du betaler for medlemskabet.',
+    'form.payer.title': 'Betalerens oplysninger',
+    'form.payer.hint': 'Du skal være fyldt 18 år. Når kontoen er oprettet, eller du er logget ind, udfylder du barnets oplysninger.',
+    'form.payer.save': 'Opret betalers konto',
+    'form.member.title': 'Hvem skal klatre?',
+    'form.member.roleHint': 'Vælg barnet, medlemskabet skal gælde for.',
+    'form.member.required': 'Udfyld barnets navn og fødselsdato.',
+    'form.member.under16': 'Junior er til børn under 16 år.',
+    'form.member.ownEmail': 'Barnets e-mail skal være barnets egen.',
+    'form.member.unavailable': 'Junior kan ikke købes online lige nu.',
+    'form.member.noJuniorType': 'Junior kan ikke oprettes lige nu.',
+    'form.member.noYouthType': 'Student- og ungdomsmedlemskabet kan ikke oprettes lige nu.',
+    'form.member.createFailed': 'Barnet kunne ikke oprettes. Prøv igen.',
+    'form.member.save': 'Gem',
+    'form.member.saving': 'Gemmer...',
+    'form.member.saved': 'Gemt.',
+    'form.member.savedMark': 'Gemt',
+    'form.member.addAnother': 'Medlemskab til et nyt barn',
+    'form.member.editNew': 'Ret oplysninger for {name}',
+    'form.member.editTitle': 'Ret barnets oplysninger',
+    'form.member.onePerOrder': 'Ét medlemskab pr. køb. Har du flere børn, køber du til ét ad gangen.',
+    'form.member.onAccount': 'Allerede på din konto',
+    'form.member.alreadyHas': 'Har allerede {product}',
+    'form.member.membershipUnknown': 'Medlemskab kunne ikke tjekkes',
+    'form.member.pickWithoutMembership': 'Vælg et barn uden medlemskab, eller tilføj et nyt.',
+    'form.member.loginFirst': 'Log ind eller opret en konto for betaleren af medlemskabet.',
+    'form.member.waiting': 'Venter på login.',
+    'form.member.orderMoveFailed': 'Medlemskabet kunne ikke flyttes til det valgte barn. Prøv igen.',
+    'form.member.orderRestarted': 'Ordren starter forfra, fordi barnet blev skiftet.',
+    'form.member.continue': 'Fortsæt',
+    'form.member.newChild': 'Nyt barn',
+    'form.member.addChild': 'Gem barn',
+    'form.member.adding': 'Tilføjer...',
+    'form.member.saveChildFirst': 'Gem barnet først',
+    'form.member.onThisOrder': 'På dette medlemskab',
+    'form.member.newOnThisOrder': 'Medlemskabet oprettes til',
+    'form.member.alreadySignedUp': 'Allerede oprettet',
+    'form.member.newBadge': 'Ny',
+    'form.member.youthTitle': 'Den unge',
+    'form.member.youthAge': 'Værgen kan kun gennemføre for en 16- eller 17-årig.',
+    'form.member.email': 'E-mail*',
+    'form.member.emailRequired': 'E-mailen skal være den unges egen.',
+    'form.member.emailOwn': 'E-mailen skal være den unges egen, ikke værgens.',
+    'form.member.youthHint': 'Medlemskabet gælder den unge.',
+    'form.member.productJunior': 'Junior',
+    'form.member.productYouth': 'Ungdom',
+    'form.member.continueWith': 'Fortsæt med {name}',
+    'form.member.ageShort': '{age} år',
+    'form.member.ageJuniorOk': '{age} år. Junior passer.',
+    'form.member.ageJuniorBad': '{age} år. Junior er til børn under 16.',
+    'form.member.ageYouthOk': '{age} år. Ungdomsmedlemskabet passer.',
+    'form.member.ageYouthBad': '{age} år. Kun 16 eller 17 år.',
+    'form.member.error.firstName': 'Indtast fornavn.',
+    'form.member.error.lastName': 'Indtast efternavn.',
+    'form.member.error.birthDate': 'Angiv en gyldig fødselsdato.',
+    'form.member.edit': 'Ret',
+    'form.member.ageTooYoung': 'Alderen skal være mindst {age} år.',
+    'form.member.ageTooOld': 'Alderen må højst være {age} år.',
+    'form.guardian.title': 'Forælder eller værge',
+    'form.guardian.declaration': 'Jeg bekræfter, at jeg er fyldt 18 år, at jeg er forælder til eller værge for {name}, og at alle oplysninger er korrekte.*',
+    'form.guardian.declarationChild': 'barnet',
+    'form.guardian.declarationRequired': 'Bekræft, at du er fyldt 18 år, er forælder eller værge, og at oplysningerne er korrekte.',
+    'form.guardian.hint': 'Din konto. Du skal være fyldt 18 år, og du betaler for medlemskabet.',
+    'form.guardian.prompt': 'Udfyld værgens oplysninger. Medlemskabet gælder den unge.',
     'form.parentFullName': 'Fornavn og efternavn*', 'form.parentFullName.placeholder': 'Indtast dit fulde navn',
     'form.parentDateOfBirth': 'Fødselsdato*', 'form.parentStreetAddress': 'Gade og husnummer*', 'form.parentStreetAddress.placeholder': 'Indtast gade og husnummer',
     'form.parentPostalCode': 'Postnummer*', 'form.parentPostalCode.placeholder': '1234', 'form.parentCity': 'By*', 'form.parentCity.placeholder': 'København',
@@ -10308,11 +10518,95 @@ const translations = {
     'form.forgotPassword': 'Forgot password?', 'form.login': 'Log in', 'form.createAccount': 'Create account', 'form.loggedInAs': 'Logged in as', 'form.address': 'Address:',
     'form.firstName': 'First name*', 'form.firstName.placeholder': 'First Name', 'form.lastName': 'Last name*', 'form.lastName.placeholder': 'Last name',
     'form.dateOfBirth': 'Date of birth*', 'form.streetAddress': 'Street and house number*', 'form.streetAddress.placeholder': 'Street and house nr',
+    'form.membershipAge.buyer_under_18': 'You must be 18 to pay for the membership. Ask a parent or guardian to log in and buy it.',
+    'form.membershipAge.switchToYouth': 'Switch to Student & Youth',
+    'form.membershipAge.youthUnavailable': 'This gym has no student and youth membership.',
+    'form.membershipAge.loggedInUnder18': 'You must be 18 to buy. Log out and ask a parent or guardian to log in and buy Junior for you.',
+    'form.membershipAge.loggedInYouth': 'You must be 18 to pay. Log out, choose Student & Youth and enter your own details. A parent or guardian can then take over and pay.',
+    'form.member.emailInUse': 'There is already a profile with {email}. If it belongs to {name}, go to checkout again. Otherwise, correct the email.',
+    'form.payerAge.childTitle': 'Is this the child\'s date of birth?',
+    'form.payerAge.childText': 'The person paying must be at least 18. We can move the name and date of birth to the child, so you can enter your own.',
+    'form.payerAge.childButton': 'Move to the child',
+    'form.payerAge.moved': 'Moved to the child. Now enter your own name and date of birth.',
+    'form.payerAge.youthTitle': 'Junior is for children under 16',
+    'form.payerAge.youthText': 'If you are 16 or 17, Student & Youth fits. A parent or guardian aged 18 or over completes the purchase.',
+    'form.membershipAge.choose_student_youth': 'You\'re under 18. Switch to the student and youth membership. A guardian has to complete signup.',
+    'form.membershipAge.choose_junior': 'You\'re under 16. Switch to the junior membership. A parent or guardian aged 18 has to buy it.',
+    'form.membershipAge.switchToJunior': 'Switch to junior',
+    'form.membershipAge.juniorUnavailable': 'This gym has no junior membership.',
+    'form.student.declaration': 'I am a student and can present a valid student ID.*',
+    'form.student.declarationRequired': 'If you are over 20, confirm that you are a student and can present a valid student ID.',
+    'form.membershipAge.invalid': 'Enter your date of birth.',
     'form.postalCode': 'Postal code*', 'form.postalCode.placeholder': 'Zipcode', 'form.city': 'City*', 'form.city.placeholder': 'Auto', 'form.city.manualPlaceholder': 'Enter city',
     'form.email.create': 'E-mail*', 'form.email.create.placeholder': 'Enter your email', 'form.country': 'Country', 'form.phoneNumber': 'Mobile number*',
     'form.phoneNumber.placeholder': '12345678', 'form.password.create': 'Password*', 'form.password.create.placeholder': 'Create a password',
     'form.confirmPassword': 'Confirm password*', 'form.confirmPassword.placeholder': 'Confirm your password', 'form.saveAccount': 'Save Account',
     'form.buyer': 'Buyer', 'form.createProfile': 'CREATE PROFILE', 'form.parentGuardian': 'Parent/Guardian Information',
+    'form.buyerRole.title': 'Parent or guardian',
+    'form.buyerRole.hint': 'Your account. You must be 18, and you pay for the membership.',
+    'form.payer.title': 'Payer\'s details',
+    'form.payer.hint': 'You must be 18. After the account is created, or you have logged in, you fill in the child\'s details.',
+    'form.payer.save': 'Create payer account',
+    'form.member.title': 'Who is climbing?',
+    'form.member.roleHint': 'Choose the child this membership is for.',
+    'form.member.required': 'Enter the child\'s name and date of birth.',
+    'form.member.under16': 'Junior is for children under 16.',
+    'form.member.ownEmail': 'The child\'s email has to be their own.',
+    'form.member.unavailable': 'Junior can\'t be bought online right now.',
+    'form.member.noJuniorType': 'Junior can\'t be created right now.',
+    'form.member.noYouthType': 'The student and youth membership can\'t be created right now.',
+    'form.member.createFailed': 'The child could not be created. Try again.',
+    'form.member.save': 'Save',
+    'form.member.saving': 'Saving...',
+    'form.member.saved': 'Saved.',
+    'form.member.savedMark': 'Saved',
+    'form.member.addAnother': 'Membership for a new child',
+    'form.member.editNew': 'Edit details for {name}',
+    'form.member.editTitle': 'Edit the child\'s details',
+    'form.member.onePerOrder': 'One membership per purchase. If you have more children, buy for one at a time.',
+    'form.member.onAccount': 'Already on your account',
+    'form.member.alreadyHas': 'Already has {product}',
+    'form.member.membershipUnknown': 'Membership could not be checked',
+    'form.member.pickWithoutMembership': 'Choose a child without a membership, or add a new one.',
+    'form.member.loginFirst': 'Log in or create an account for the person paying for the membership.',
+    'form.member.waiting': 'Waiting for login.',
+    'form.member.orderMoveFailed': 'The membership could not be moved to the selected child. Try again.',
+    'form.member.orderRestarted': 'The order is starting over because the child changed.',
+    'form.member.continue': 'Continue',
+    'form.member.newChild': 'New child',
+    'form.member.addChild': 'Save child',
+    'form.member.adding': 'Adding...',
+    'form.member.saveChildFirst': 'Save the child first',
+    'form.member.onThisOrder': 'On this membership',
+    'form.member.newOnThisOrder': 'The membership will be created for',
+    'form.member.alreadySignedUp': 'Already signed up',
+    'form.member.newBadge': 'New',
+    'form.member.youthTitle': 'The young person',
+    'form.member.youthAge': 'A guardian can only complete this for a 16- or 17-year-old.',
+    'form.member.email': 'Email*',
+    'form.member.emailRequired': 'The email has to be the young person\'s own.',
+    'form.member.emailOwn': 'The email has to be the young person\'s own, not the guardian\'s.',
+    'form.member.youthHint': 'The membership is for the young person.',
+    'form.member.productJunior': 'Junior',
+    'form.member.productYouth': 'Youth',
+    'form.member.continueWith': 'Continue with {name}',
+    'form.member.ageShort': '{age} years',
+    'form.member.ageJuniorOk': '{age} years. Junior fits.',
+    'form.member.ageJuniorBad': '{age} years. Junior is for children under 16.',
+    'form.member.ageYouthOk': '{age} years. The youth membership fits.',
+    'form.member.ageYouthBad': '{age} years. Only 16 or 17.',
+    'form.member.error.firstName': 'Enter a first name.',
+    'form.member.error.lastName': 'Enter a last name.',
+    'form.member.error.birthDate': 'Enter a valid date of birth.',
+    'form.member.edit': 'Edit',
+    'form.member.ageTooYoung': 'Age must be at least {age}.',
+    'form.member.ageTooOld': 'Age must be no more than {age}.',
+    'form.guardian.title': 'Parent or guardian',
+    'form.guardian.declaration': 'I confirm that I am at least 18, that I am a parent or guardian of {name}, and that all the information is correct.*',
+    'form.guardian.declarationChild': 'the child',
+    'form.guardian.declarationRequired': 'Confirm that you are at least 18, are a parent or guardian, and that the information is correct.',
+    'form.guardian.hint': 'Your account. You must be 18, and you pay for the membership.',
+    'form.guardian.prompt': 'Enter the guardian\'s details. The membership is for the young person.',
     'form.parentFullName': 'First and last name*', 'form.parentFullName.placeholder': 'Enter your full name',
     'form.parentDateOfBirth': 'Date of birth*', 'form.parentStreetAddress': 'Street and house number*', 'form.parentStreetAddress.placeholder': 'Enter street and house number',
     'form.parentPostalCode': 'Postal code*', 'form.parentPostalCode.placeholder': '1234', 'form.parentCity': 'City*', 'form.parentCity.placeholder': 'Copenhagen',
@@ -10715,11 +11009,95 @@ const translations = {
     'form.forgotPassword': 'Passwort vergessen?', 'form.login': 'Anmelden', 'form.createAccount': 'Konto erstellen', 'form.loggedInAs': 'Angemeldet als', 'form.address': 'Adresse:',
     'form.firstName': 'Vorname*', 'form.firstName.placeholder': 'Vorname', 'form.lastName': 'Nachname*', 'form.lastName.placeholder': 'Nachname',
     'form.dateOfBirth': 'Geburtsdatum*', 'form.streetAddress': 'Straße und Hausnummer*', 'form.streetAddress.placeholder': 'Straße und Hausnummer',
+    'form.membershipAge.buyer_under_18': 'Du musst 18 Jahre alt sein, um die Mitgliedschaft zu bezahlen. Bitte ein Elternteil oder einen Vormund, sich anzumelden und sie zu kaufen.',
+    'form.membershipAge.switchToYouth': 'Zu Student & Youth wechseln',
+    'form.membershipAge.youthUnavailable': 'Für diese Halle gibt es keine Studenten- und Jugendmitgliedschaft.',
+    'form.membershipAge.loggedInUnder18': 'Du musst 18 Jahre alt sein, um zu kaufen. Melde dich ab und bitte ein Elternteil oder einen Vormund, sich anzumelden und Junior für dich zu kaufen.',
+    'form.membershipAge.loggedInYouth': 'Du musst 18 Jahre alt sein, um zu bezahlen. Melde dich ab, wähle Student & Youth und gib deine eigenen Daten ein. Dann kann ein Elternteil oder Vormund übernehmen und bezahlen.',
+    'form.member.emailInUse': 'Es gibt bereits ein Profil mit {email}. Gehört es {name}, geh erneut zur Kasse. Korrigiere sonst die E-Mail.',
+    'form.payerAge.childTitle': 'Ist das das Geburtsdatum des Kindes?',
+    'form.payerAge.childText': 'Wer bezahlt, muss mindestens 18 Jahre alt sein. Wir können Name und Geburtsdatum zum Kind verschieben, damit du deine eigenen Angaben eintragen kannst.',
+    'form.payerAge.childButton': 'Zum Kind verschieben',
+    'form.payerAge.moved': 'Zum Kind verschoben. Gib jetzt deinen eigenen Namen und dein Geburtsdatum ein.',
+    'form.payerAge.youthTitle': 'Junior ist für Kinder unter 16 Jahren',
+    'form.payerAge.youthText': 'Mit 16 oder 17 passt Student & Youth. Ein Elternteil oder Vormund ab 18 Jahren schließt den Kauf ab.',
+    'form.membershipAge.choose_student_youth': 'Du bist unter 18. Wechsle zur Studenten- und Jugendmitgliedschaft. Ein Erziehungsberechtigter muss die Anmeldung abschließen.',
+    'form.membershipAge.choose_junior': 'Du bist unter 16. Wechsle zur Juniormitgliedschaft. Ein Elternteil oder Vormund ab 18 Jahren muss sie kaufen.',
+    'form.membershipAge.switchToJunior': 'Zu Junior wechseln',
+    'form.membershipAge.juniorUnavailable': 'Für diese Halle gibt es keine Juniormitgliedschaft.',
+    'form.student.declaration': 'Ich studiere und kann einen gültigen Studierendenausweis vorzeigen.*',
+    'form.student.declarationRequired': 'Wenn du über 20 bist, bestätige, dass du studierst und einen gültigen Studierendenausweis vorzeigen kannst.',
+    'form.membershipAge.invalid': 'Gib dein Geburtsdatum an.',
     'form.postalCode': 'Postleitzahl*', 'form.postalCode.placeholder': 'Postleitzahl', 'form.city': 'Stadt*', 'form.city.placeholder': 'Auto', 'form.city.manualPlaceholder': 'Stadt eingeben',
     'form.email.create': 'E-Mail*', 'form.email.create.placeholder': 'Geben Sie Ihre E-Mail ein', 'form.country': 'Land', 'form.phoneNumber': 'Handynummer*',
     'form.phoneNumber.placeholder': '12345678', 'form.password.create': 'Passwort*', 'form.password.create.placeholder': 'Erstellen Sie ein Passwort',
     'form.confirmPassword': 'Passwort bestätigen*', 'form.confirmPassword.placeholder': 'Bestätigen Sie Ihr Passwort', 'form.saveAccount': 'Profil erstellen',
     'form.buyer': 'Käufer', 'form.createProfile': 'NEUES PROFIL', 'form.parentGuardian': 'Eltern/Erziehungsberechtigte Informationen',
+    'form.buyerRole.title': 'Elternteil oder Vormund',
+    'form.buyerRole.hint': 'Dein Konto. Du musst 18 Jahre alt sein und bezahlst die Mitgliedschaft.',
+    'form.payer.title': 'Angaben der zahlenden Person',
+    'form.payer.hint': 'Du musst 18 Jahre alt sein. Wenn das Konto erstellt ist oder du angemeldet bist, füllst du die Angaben des Kindes aus.',
+    'form.payer.save': 'Konto der zahlenden Person erstellen',
+    'form.member.title': 'Wer soll klettern?',
+    'form.member.roleHint': 'Wähle das Kind, für das die Mitgliedschaft gelten soll.',
+    'form.member.required': 'Gib den Namen und das Geburtsdatum des Kindes an.',
+    'form.member.under16': 'Junior ist für Kinder unter 16 Jahren.',
+    'form.member.ownEmail': 'Die E-Mail des Kindes muss dem Kind gehören.',
+    'form.member.unavailable': 'Junior kann gerade nicht online gekauft werden.',
+    'form.member.noJuniorType': 'Junior kann gerade nicht angelegt werden.',
+    'form.member.noYouthType': 'Die Studenten- und Jugendmitgliedschaft kann gerade nicht angelegt werden.',
+    'form.member.createFailed': 'Das Kind konnte nicht angelegt werden. Versuch es erneut.',
+    'form.member.save': 'Speichern',
+    'form.member.saving': 'Speichert...',
+    'form.member.saved': 'Gespeichert.',
+    'form.member.savedMark': 'Gespeichert',
+    'form.member.addAnother': 'Mitgliedschaft für ein neues Kind',
+    'form.member.editNew': 'Angaben für {name} ändern',
+    'form.member.editTitle': 'Angaben des Kindes ändern',
+    'form.member.onePerOrder': 'Eine Mitgliedschaft pro Kauf. Bei mehreren Kindern kaufst du für eines nach dem anderen.',
+    'form.member.onAccount': 'Bereits auf deinem Konto',
+    'form.member.alreadyHas': 'Hat bereits {product}',
+    'form.member.membershipUnknown': 'Mitgliedschaft konnte nicht geprüft werden',
+    'form.member.pickWithoutMembership': 'Wähle ein Kind ohne Mitgliedschaft, oder füge ein neues hinzu.',
+    'form.member.loginFirst': 'Melde dich an oder erstelle ein Konto für die Person, die die Mitgliedschaft bezahlt.',
+    'form.member.waiting': 'Wartet auf Anmeldung.',
+    'form.member.orderMoveFailed': 'Die Mitgliedschaft konnte nicht auf das gewählte Kind übertragen werden. Versuch es erneut.',
+    'form.member.orderRestarted': 'Die Bestellung startet neu, weil das Kind gewechselt wurde.',
+    'form.member.continue': 'Weiter',
+    'form.member.newChild': 'Neues Kind',
+    'form.member.addChild': 'Kind speichern',
+    'form.member.adding': 'Wird hinzugefügt...',
+    'form.member.saveChildFirst': 'Speichere zuerst das Kind',
+    'form.member.onThisOrder': 'Auf dieser Mitgliedschaft',
+    'form.member.newOnThisOrder': 'Die Mitgliedschaft wird erstellt für',
+    'form.member.alreadySignedUp': 'Bereits angelegt',
+    'form.member.newBadge': 'Neu',
+    'form.member.youthTitle': 'Die junge Person',
+    'form.member.youthAge': 'Ein Vormund kann das nur für eine 16- oder 17-jährige Person abschließen.',
+    'form.member.email': 'E-Mail*',
+    'form.member.emailRequired': 'Die E-Mail muss der jungen Person gehören.',
+    'form.member.emailOwn': 'Die E-Mail muss der jungen Person gehören, nicht dem Vormund.',
+    'form.member.youthHint': 'Die Mitgliedschaft gilt für die junge Person.',
+    'form.member.productJunior': 'Junior',
+    'form.member.productYouth': 'Jugend',
+    'form.member.continueWith': 'Weiter mit {name}',
+    'form.member.ageShort': '{age} Jahre',
+    'form.member.ageJuniorOk': '{age} Jahre. Junior passt.',
+    'form.member.ageJuniorBad': '{age} Jahre. Junior ist für Kinder unter 16.',
+    'form.member.ageYouthOk': '{age} Jahre. Die Jugendmitgliedschaft passt.',
+    'form.member.ageYouthBad': '{age} Jahre. Nur 16 oder 17.',
+    'form.member.error.firstName': 'Gib den Vornamen ein.',
+    'form.member.error.lastName': 'Gib den Nachnamen ein.',
+    'form.member.error.birthDate': 'Gib ein gültiges Geburtsdatum an.',
+    'form.member.edit': 'Bearbeiten',
+    'form.member.ageTooYoung': 'Das Alter muss mindestens {age} Jahre sein.',
+    'form.member.ageTooOld': 'Das Alter darf höchstens {age} Jahre sein.',
+    'form.guardian.title': 'Elternteil oder Vormund',
+    'form.guardian.declaration': 'Ich bestätige, dass ich mindestens 18 Jahre alt bin, dass ich ein Elternteil oder Vormund von {name} bin und dass alle Angaben korrekt sind.*',
+    'form.guardian.declarationChild': 'dem Kind',
+    'form.guardian.declarationRequired': 'Bestätige, dass du mindestens 18 Jahre alt und ein Elternteil oder Vormund bist und dass die Angaben korrekt sind.',
+    'form.guardian.hint': 'Dein Konto. Du musst 18 Jahre alt sein und bezahlst die Mitgliedschaft.',
+    'form.guardian.prompt': 'Gib die Angaben des Vormunds ein. Die Mitgliedschaft gilt für die junge Person.',
     'form.parentFullName': 'Vorname und Nachname*', 'form.parentFullName.placeholder': 'Geben Sie Ihren vollständigen Namen ein',
     'form.parentDateOfBirth': 'Geburtsdatum*', 'form.parentStreetAddress': 'Straße und Hausnummer*', 'form.parentStreetAddress.placeholder': 'Geben Sie Straße und Hausnummer ein',
     'form.parentPostalCode': 'Postleitzahl*', 'form.parentPostalCode.placeholder': '1234', 'form.parentCity': 'Stadt*', 'form.parentCity.placeholder': 'Kopenhagen',
@@ -11060,6 +11438,7 @@ function updatePageTranslations() {
   
   // Update elements with data-i18n-key attribute
   document.querySelectorAll('[data-i18n-key]').forEach(element => {
+    if (element.hasAttribute('data-member-copy')) return;
     const key = element.getAttribute('data-i18n-key');
     let translation = t(key);
     const activeLandingRoute = state.landingRouteConfig || resolveLandingRouteConfig();
@@ -11347,19 +11726,13 @@ function updateFormTranslations() {
     }
   });
   
-  // Parent/Guardian form fields
-  const parentFields = [
-    { id: 'parentFullName', labelKey: 'form.parentFullName', placeholderKey: 'form.parentFullName.placeholder' },
-    { id: 'parentDateOfBirth', labelKey: 'form.parentDateOfBirth' },
-    { id: 'parentStreetAddress', labelKey: 'form.parentStreetAddress', placeholderKey: 'form.parentStreetAddress.placeholder' },
-    { id: 'parentPostalCode', labelKey: 'form.parentPostalCode', placeholderKey: 'form.parentPostalCode.placeholder' },
-    { id: 'parentCity', labelKey: 'form.parentCity', placeholderKey: 'form.parentCity.placeholder' },
-    { id: 'parentEmail', labelKey: 'form.parentEmail', placeholderKey: 'form.parentEmail.placeholder' },
-    { id: 'parentPhoneNumber', labelKey: 'form.parentPhoneNumber', placeholderKey: 'form.parentPhoneNumber.placeholder' },
-    { id: 'parentPassword', labelKey: 'form.password.create', placeholderKey: 'form.password.create.placeholder' },
+  const memberFields = [
+    { id: 'memberFirstName', labelKey: 'form.firstName', placeholderKey: 'form.firstName.placeholder' },
+    { id: 'memberLastName', labelKey: 'form.lastName', placeholderKey: 'form.lastName.placeholder' },
+    { id: 'memberDateOfBirth', labelKey: 'form.dateOfBirth' },
   ];
   
-  parentFields.forEach(field => {
+  memberFields.forEach(field => {
     const label = document.querySelector(`label[for="${field.id}"]`);
     if (label && label.hasAttribute('data-i18n-key')) {
       label.textContent = t(field.labelKey);
@@ -11393,8 +11766,9 @@ function updateFormTranslations() {
   
   // Save account button
   const saveAccountBtn = document.querySelector('.save-account-btn[data-i18n-key]');
-  if (saveAccountBtn) {
-    saveAccountBtn.textContent = t('form.saveAccount');
+  if (saveAccountBtn && saveAccountBtn.dataset.saving !== '1') {
+    const key = saveAccountBtn.getAttribute('data-i18n-key') || 'form.saveAccount';
+    saveAccountBtn.textContent = t(key);
   }
   
   // Login button
@@ -11443,6 +11817,8 @@ function updateFormTranslations() {
   }
 
   renderPasswordResetPageCopy();
+  setJuniorRoleLabels(juniorMemberFormVisible() || state.guardianHandoffActive === true);
+  refreshMemberCopy();
 }
 
 // Update cart translations
@@ -11836,6 +12212,7 @@ function handleRejectionOption1() {
   state.membershipPlanId = null;
   state.selectedProductId = null;
   state.selectedProductType = null;
+  clearStoredJuniorMember();
   
   // Clear value card quantities
   state.valueCardQuantities.clear();
@@ -12288,10 +12665,7 @@ function cacheDom() {
   DOM.backFromAddonsBtn = document.getElementById('backFromAddons');
   DOM.paymentOptions = Array.from(document.querySelectorAll('input[name="paymentMethod"]'));
   DOM.cardPaymentForm = document.getElementById('cardPaymentForm');
-  DOM.parentGuardianToggle = document.getElementById('parentGuardian');
   DOM.parentGuardianForm = document.getElementById('parentGuardianForm');
-  DOM.parentGuardianReminder = document.querySelector('[data-role="parent-guardian-reminder"]');
-  DOM.sameAddressToggle = document.getElementById('sameAddressToggle');
   DOM.loginForm = document.querySelector('.login-form');
   DOM.loginEmail = document.getElementById('loginEmail');
   DOM.loginPassword = document.getElementById('loginPassword');
@@ -12386,8 +12760,8 @@ function setupEventListeners() {
       handleApplyDiscount();
     }
   });
-  DOM.sameAddressToggle?.addEventListener('change', handleSameAddressToggle);
-  DOM.parentGuardianToggle?.addEventListener('change', handleParentGuardianToggle);
+  document.getElementById('dateOfBirth')?.addEventListener('change', updateMemberFormVisibility);
+  document.getElementById('dateOfBirth')?.addEventListener('input', updateMemberFormVisibility);
   DOM.privacyConsent?.addEventListener('change', () => {
     // Save privacy consent to localStorage with timestamp
     if (DOM.privacyConsent.checked) {
@@ -12430,6 +12804,12 @@ function setupEventListeners() {
         console.warn('[Terms Consent] Could not remove from localStorage:', e);
       }
     }
+    updateCheckoutButton();
+  });
+
+  document.getElementById('studentDeclaration')?.addEventListener('change', updateCheckoutButton);
+  document.getElementById('guardianDeclaration')?.addEventListener('change', (event) => {
+    state.guardianDeclarationSubject = event.target.checked ? guardianDeclarationSubject() : null;
     updateCheckoutButton();
   });
 
@@ -14638,6 +15018,153 @@ function refreshLoginUI() {
     }
     // Create section will be shown/hidden by switchAuthMode based on active tab
   }
+
+  updateMemberFormVisibility();
+}
+
+const PHONE_ALREADY_EXISTS_MESSAGE =
+  'This mobile number is already registered. Log in, or use a different number.';
+
+function isRegistrationLoginRateLimit(error) {
+  if (!error) return false;
+  if (error.status === 429) return true;
+  const message = typeof error.message === 'string' ? error.message : '';
+  return message.startsWith('Rate limit exceeded. Please wait');
+}
+
+function readIdentityCheckFields(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  if (data.unavailable === true) return { unavailable: true };
+  if (typeof data.emailMatch === 'boolean' && typeof data.phoneMatch === 'boolean') {
+    return {
+      emailMatch: data.emailMatch,
+      phoneMatch: data.phoneMatch,
+      unavailable: false,
+    };
+  }
+  return null;
+}
+
+// POST /api/registration/check. Never send the password. A thrown fetch, a non-OK
+// response, a non-JSON body, or any other shape is unavailable so signup can still create.
+async function checkRegistrationIdentity(email, countryCode, number) {
+  let fields = { unavailable: true };
+  try {
+    const response = await fetch('/api/registration/check', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email,
+        mobilePhone: {
+          countryCode,
+          number,
+        },
+      }),
+    });
+    if (response.ok) {
+      const parsed = readIdentityCheckFields(await response.json());
+      if (parsed) fields = parsed;
+    }
+  } catch (error) {
+    devWarn('[registration] Identity check unavailable:', error?.message || error);
+  }
+  const classification = classifyIdentityCheck(fields);
+  devLog('[registration] Identity check:', classification);
+  return classification;
+}
+
+// Login used when the check says the email is already registered.
+// A missing password is a failure and does not call login.
+async function reuseExistingAccount(email, password) {
+  if (!email || !password) {
+    return { ok: false, error: null };
+  }
+  let response;
+  try {
+    response = await authAPI.login(email, password, { saveTokens: true });
+  } catch (error) {
+    return { ok: false, error };
+  }
+  try {
+    await syncCustomerAfterLogin(response, email);
+  } catch (syncErr) {
+    devWarn('[registration] Customer sync failed after reusing account:', syncErr);
+  }
+  return { ok: true, error: null };
+}
+
+function showPhoneAlreadyRegistered(surface) {
+  highlightFieldError('phoneNumber', true);
+  if (surface === 'saveAccount') {
+    showSaveAccountMessage(PHONE_ALREADY_EXISTS_MESSAGE, 'error');
+    showToast(PHONE_ALREADY_EXISTS_MESSAGE, 'error');
+    return;
+  }
+  showToast(PHONE_ALREADY_EXISTS_MESSAGE, 'error');
+}
+
+function showDuplicateEmailLogin(email, surface) {
+  const duplicateMessage = `An account with this email address${email ? ` (${email})` : ''} already exists. Please log in instead.`;
+  if (surface === 'saveAccount') {
+    showSaveAccountMessage(duplicateMessage, 'error');
+    showToast('Account already exists. Please log in.', 'error');
+  } else {
+    showToast(duplicateMessage, 'error');
+  }
+  const emailInput = document.getElementById('email');
+  if (emailInput) emailInput.closest('.form-group')?.classList.add('error');
+  if (email) switchAuthMode('login', email);
+  else switchAuthMode('login');
+}
+
+function showRegistrationRateLimit(error, surface) {
+  const message = typeof error?.message === 'string' ? error.message : String(error?.message || error || '');
+  if (surface === 'saveAccount') {
+    showSaveAccountMessage(message, 'error');
+    showToast(message, 'error');
+    return;
+  }
+  showToast(message, 'error');
+}
+
+function stopCheckoutForIdentity() {
+  setCheckoutLoadingState(false);
+  state.checkoutInProgress = false;
+}
+
+/** True when the member step already told the buyer what to fix. */
+function stopCheckoutForMemberBlock() {
+  if (!state.memberCheckoutBlocked) return false;
+  state.memberCheckoutBlocked = false;
+  setCheckoutLoadingState(false);
+  state.checkoutInProgress = false;
+  return true;
+}
+
+/** Take the customer id from this login. An id left from another account must not be reused. */
+async function syncCustomerAfterLogin(response, email = null) {
+  const username = (response?.data ?? response)?.username || getTokenMetadata()?.username;
+  const customerId = username && !looksLikeEmail(String(username)) ? username : undefined;
+  if (customerId == null || String(customerId) !== String(state.customerId)) {
+    state.customerId = null;
+    state.authenticatedCustomer = null;
+    state.authenticatedEmail = null;
+  }
+  await syncAuthenticatedCustomerState(customerId, email);
+}
+
+async function finishSaveAccountAsExistingCustomer() {
+  if (isGuardedLandingRoute()) {
+    const guard = await runLandingGuard('saveAccount-preCheck');
+    if (guard.blocked) return;
+  }
+  try { refreshLoginUI(); } catch (_) {}
+  showSaveAccountMessage('Welcome back! You can proceed to checkout.', 'success');
+  showToast('Logged in successfully.', 'success');
+  if (state.currentStep === 4) updatePaymentOverview();
 }
 
 async function handleSaveAccount() {
@@ -14686,7 +15213,7 @@ async function handleSaveAccount() {
     const saveBtn = document.querySelector('[data-action="save-account"]');
     if (saveBtn) {
       saveBtn.disabled = false;
-      saveBtn.textContent = 'Save Account';
+      saveBtn.textContent = t(saveBtn.getAttribute('data-i18n-key') || 'form.saveAccount');
     }
     return;
   }
@@ -14699,21 +15226,7 @@ async function handleSaveAccount() {
     const saveBtn = document.querySelector('[data-action="save-account"]');
     if (saveBtn) {
       saveBtn.disabled = false;
-      saveBtn.textContent = 'Save Account';
-    }
-    return;
-  }
-  
-  // Validate parent password length if parent form is visible
-  const parentPasswordInput = document.getElementById('parentPassword');
-  const parentForm = document.getElementById('parentGuardianForm');
-  if (parentPasswordInput && parentForm && parentForm.style.display !== 'none' && parentPasswordInput.value && parentPasswordInput.value.length < 6) {
-    showSaveAccountMessage('Parent/Guardian password must be at least 6 characters long.', 'error');
-    highlightFieldError('parentPassword', true);
-    const saveBtn = document.querySelector('[data-action="save-account"]');
-    if (saveBtn) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Save Account';
+      saveBtn.textContent = t(saveBtn.getAttribute('data-i18n-key') || 'form.saveAccount');
     }
     return;
   }
@@ -14739,6 +15252,11 @@ async function handleSaveAccount() {
         highlightFieldError(field.id, true); // Animate when triggered from button click
       }
     });
+    rejectInvalidMemberFields({ animate: true, toast: false, scroll: false });
+    return;
+  }
+
+  if (rejectInvalidMemberFields({ animate: true, toast: true, scroll: true })) {
     return;
   }
   
@@ -14748,6 +15266,12 @@ async function handleSaveAccount() {
   messageDiv.style.display = 'none';
   
   try {
+    // Stop before createCustomer when this membership requires an 18+ buyer.
+    await loadBusinessUnitSignupSettings(state.selectedBusinessUnit);
+    if (blockMembershipAgeGate('saveAccount')) {
+      return;
+    }
+
     // Build customer data from form
     const payload = buildCheckoutPayload();
     
@@ -14890,43 +15414,45 @@ async function handleSaveAccount() {
       console.log('[Save Account] Proceeding with account creation. Duplicate detection will be handled by API; on duplicate we try login and continue.');
     }
 
-    // /99kr defensive existing-customer pre-check. BRP doesn't always reject duplicate
-    // emails on the create endpoint, so we attempt login with the typed credentials.
-    // If login succeeds, we inspect the customer's product history — only block if
-    // they've held a product carrying the `Første Gang` label (see guard.blockingLabels in LANDING_ROUTE_CONFIG).
-    // Otherwise (abandoned-but-empty profile, never-bought-anything customer) we
-    // treat them as eligible: keep the tokens, sync state, skip create-customer.
-    if (isGuardedLandingRoute()) {
-      const candidateEmail = customerData.email;
-      const candidatePassword = customerData.password;
-      if (candidateEmail && candidatePassword) {
-        let preCheckLoggedIn = false;
-        try {
-          await authAPI.login(candidateEmail, candidatePassword, { saveTokens: true });
-          preCheckLoggedIn = true;
-        } catch (preCheckErr) {
-          // Expected for genuinely new customers. Fall through to normal create.
-          console.log('[Save Account] firstclimb pre-check login failed (expected for new customer):', preCheckErr?.message || preCheckErr);
-        }
-        if (preCheckLoggedIn) {
-          try {
-            await syncAuthenticatedCustomerState(undefined, candidateEmail);
-          } catch (syncErr) {
-            console.warn('[Save Account] customer state sync failed before history check:', syncErr);
-          }
+    // One login before create, only when the check could not say whether the email is known.
+    // The old /99kr pre-check login lived here; it is not
+    // repeated below, so a successful match does not call authAPI.login twice.
+    // runLandingGuard still runs on that success on guarded landing routes.
+    const identityPassword = customerData.password || document.getElementById('password')?.value;
+    const identity = await checkRegistrationIdentity(email, phoneCountryCode, phoneNumber);
 
-          const guard = await runLandingGuard('saveAccount-preCheck');
-          if (guard.blocked) return;
+    if (identity === 'phone_exists') {
+      showPhoneAlreadyRegistered('saveAccount');
+      return;
+    }
 
-          // Clean history → treat the existing-customer login as the sign-in for
-          // this purchase. No create-customer POST is needed; the user is ready
-          // to proceed to Til Kassen.
-          try { refreshLoginUI(); } catch (_) {}
-          showSaveAccountMessage('Welcome back! You can proceed to checkout.', 'success');
-          showToast('Logged in successfully.', 'success');
-          if (state.currentStep === 4) updatePaymentOverview();
+    if (identity === 'email_exists') {
+      const reused = await reuseExistingAccount(email, identityPassword);
+      if (!reused.ok) {
+        if (isRegistrationLoginRateLimit(reused.error)) {
+          showRegistrationRateLimit(reused.error, 'saveAccount');
           return;
         }
+        showDuplicateEmailLogin(email, 'saveAccount');
+        return;
+      }
+      await finishSaveAccountAsExistingCustomer();
+      return;
+    }
+
+    if (identity !== 'create' && email && identityPassword) {
+      try {
+        const loginResponse = await authAPI.login(email, identityPassword, { saveTokens: true });
+        try {
+          await syncCustomerAfterLogin(loginResponse, email);
+        } catch (syncErr) {
+          devWarn('[Save Account] Customer sync failed after identity login:', syncErr);
+        }
+        await finishSaveAccountAsExistingCustomer();
+        return;
+      } catch (loginErr) {
+        // Also on 429: create refuses an email that is already registered.
+        devLog('[Save Account] Identity login did not match; creating customer:', loginErr?.status || loginErr?.message);
       }
     }
 
@@ -15130,8 +15656,7 @@ async function handleSaveAccount() {
       const password = customerData?.password || document.getElementById('password')?.value;
       if (emailVal && password) {
         try {
-          await authAPI.login(emailVal, password, { saveTokens: true });
-          await syncAuthenticatedCustomerState();
+          await syncCustomerAfterLogin(await authAPI.login(emailVal, password, { saveTokens: true }), emailVal);
           if (isGuardedLandingRoute()) {
             const guard = await runLandingGuard('saveAccount-duplicateEmail');
             if (guard.blocked) return;
@@ -15172,20 +15697,49 @@ async function handleSaveAccount() {
   } finally {
     // Reset button state
     saveBtn.disabled = false;
-    saveBtn.textContent = 'Save Account';
+    saveBtn.textContent = t(saveBtn.getAttribute('data-i18n-key') || 'form.saveAccount');
     // Ensure checkout button is not stuck in Processing (user may have switched flows)
     state.checkoutInProgress = false;
     setCheckoutLoadingState(false);
   }
 }
 
+/** A lasting message above the checkout button, visible whether or not the buyer is logged in. */
+function showCartNotice(message) {
+  const notice = document.getElementById('cartNotice');
+  if (!notice) return;
+  notice.textContent = message;
+  notice.hidden = false;
+  notice.scrollIntoView({ block: 'nearest' });
+}
+
+function hideCartNotice() {
+  const notice = document.getElementById('cartNotice');
+  if (notice) notice.hidden = true;
+}
+
+/** Offer a one-click plan switch under the message: 'junior', 'studentYouth' or null. */
+function setPlanSwitchOffer(kind) {
+  const button = document.getElementById('switchToJuniorButton');
+  if (!button) return;
+  button.hidden = !kind;
+  if (!kind) return;
+  const key = kind === 'junior' ? 'form.membershipAge.switchToJunior' : 'form.membershipAge.switchToYouth';
+  button.dataset.action = kind === 'junior' ? 'switch-to-junior' : 'switch-to-youth';
+  button.setAttribute('data-i18n-key', key);
+  button.textContent = t(key);
+}
+
 function showSaveAccountMessage(message, type = 'success') {
   const messageDiv = document.getElementById('saveAccountMessage');
   if (!messageDiv) return;
-  
-  messageDiv.textContent = message;
+
+  const text = document.getElementById('saveAccountMessageText');
+  if (text) text.textContent = message;
+  else messageDiv.textContent = message;
   messageDiv.className = `save-account-message ${type}`;
   messageDiv.style.display = 'block';
+  setPlanSwitchOffer(null);
   
   // Auto-hide success messages after 5 seconds
   if (type === 'success') {
@@ -15202,7 +15756,7 @@ function checkSaveAccountButtonState() {
   // Check if we're on the create account section
   const createSection = document.querySelector('[data-auth-section="create"]');
   if (!createSection || createSection.style.display === 'none') {
-    saveBtn.classList.remove('valid');
+    if (saveBtn.dataset.action !== 'save-member') saveBtn.classList.remove('valid');
     return;
   }
   
@@ -15237,8 +15791,11 @@ function checkSaveAccountButtonState() {
     }
   });
   
-  // Add 'valid' class if all fields are filled
-  if (allFieldsFilled) {
+  const pickedBlocked = state.pickedMemberId != null && Boolean(memberBlockingMembership({ id: state.pickedMemberId }));
+  const memberReady = !memberBlockIsVisible()
+    || (state.pickedMemberId != null && !pickedBlocked)
+    || (state.pickedMemberId == null && validateMemberFields().ok);
+  if (allFieldsFilled && memberReady) {
     saveBtn.classList.add('valid');
   } else {
     saveBtn.classList.remove('valid');
@@ -15398,6 +15955,11 @@ function handleLogout() {
   state.selectedProductType = null;
   state.selectedProductId = null;
   state.membershipPlanId = null;
+  clearStoredJuniorMember();
+  hideCartNotice();
+  clearMemberFields();
+  clearMemberFieldErrors();
+  state.memberEmailWarning = null;
   state.addonIds.clear();
   state.valueCardQuantities.clear();
   state.createdEmails.clear();
@@ -15529,12 +16091,18 @@ function handleGymSelection(item) {
       state.membershipPlanId = null;
       state.selectedProductId = null;
       state.selectedProductType = null;
+      clearStoredJuniorMember();
+      updateMemberFormVisibility();
       updateCheckoutButton();
     }
   }
   
   state.selectedGymId = numericId; // Store numeric ID for API requests
   state.selectedBusinessUnit = numericId; // Also store as businessUnit for clarity
+  if (numericId) {
+    capturePostHog('gym_selected', { gym_id: String(numericId) });
+  }
+  void loadBusinessUnitSignupSettings(numericId);
   
   // Store gym name for display - try multiple selectors
   let gymNameText = null;
@@ -16433,6 +17001,8 @@ async function handlePlanSelection(selectedCard) {
     state.membershipPlanId = null;
     state.selectedProductId = null;
     state.selectedProductType = null;
+    clearStoredJuniorMember();
+    updateMemberFormVisibility();
     updateCartSummary();
     updateCheckoutButton();
     return;
@@ -16446,6 +17016,7 @@ async function handlePlanSelection(selectedCard) {
   if ((previousProductId && String(previousProductId) !== String(productId)) || (previousPlanId && previousPlanId !== planId)) {
     resetOrderStateForProductChange('plan-selection');
   }
+  updateMemberFormVisibility();
   
   console.log('Selected plan:', planId, 'Product ID:', productId, 'Type:', state.selectedProductType);
   
@@ -16635,7 +17206,9 @@ function setupNewAccessStep() {
       state.membershipPlanId = null;
       state.selectedProductId = null;
       state.selectedProductType = null;
+      clearStoredJuniorMember();
       resetOrderStateForProductChange('category-switch');
+      updateMemberFormVisibility();
       
       // Clear all punch card quantities when switching categories (but not when just re-initializing)
       // Only clear if user is actually switching categories, not during language change re-render
@@ -16756,6 +17329,8 @@ function setupNewAccessStep() {
         state.membershipPlanId = null;
         state.selectedProductId = null;
         state.selectedProductType = null;
+        clearStoredJuniorMember();
+        updateMemberFormVisibility();
         updateCartSummary();
         updateCheckoutButton();
         return;
@@ -16771,6 +17346,7 @@ function setupNewAccessStep() {
       if ((previousProductId && String(previousProductId) !== String(productId)) || (previousPlanId && previousPlanId !== planId)) {
         resetOrderStateForProductChange('plan-selection');
       }
+      updateMemberFormVisibility();
 
       // GTM: Track select_item for API-driven plan cards
       // Include both subscriptions and value cards for campaign category
@@ -16792,6 +17368,11 @@ function setupNewAccessStep() {
         category,
         type: isMembership ? 'membership' : 'punch-card',
         card
+      });
+      capturePostHog('product_selected', {
+        product_id: String(productId),
+        product_category: category,
+        product_type: isMembership ? 'membership' : 'punch_card',
       });
       
       // Step 5: If membership is selected, fetch add-ons immediately.
@@ -17043,6 +17624,7 @@ function switchAuthMode(mode, email = null) {
     // Check button state when switching to create account mode
     setTimeout(() => checkSaveAccountButtonState(), 100);
   }
+  updateMemberFormVisibility();
 }
 
 function setupSaveAccountButtonValidation() {
@@ -17400,6 +17982,61 @@ function handleGlobalClick(event) {
       handleSaveAccount();
       break;
     }
+    case 'save-member': {
+      event.preventDefault();
+      handleSaveMember();
+      break;
+    }
+    case 'switch-to-junior': {
+      event.preventDefault();
+      switchMembershipKind('junior');
+      break;
+    }
+    case 'switch-to-youth': {
+      event.preventDefault();
+      switchMembershipKind('studentYouth');
+      break;
+    }
+    case 'move-payer-to-child': {
+      event.preventDefault();
+      movePayerDetailsToChild();
+      break;
+    }
+    case 'pick-existing-member': {
+      event.preventDefault();
+      pickExistingMember(
+        actionable.dataset.memberId,
+        actionable.dataset.birthDate || '',
+        actionable.dataset.firstName || '',
+        actionable.dataset.lastName || '',
+      );
+      break;
+    }
+    case 'add-another-member': {
+      event.preventDefault();
+      addAnotherMember();
+      break;
+    }
+    case 'cancel-add-member': {
+      event.preventDefault();
+      cancelAddMember();
+      break;
+    }
+    case 'add-child': {
+      event.preventDefault();
+      addChildFromForm();
+      break;
+    }
+    case 'edit-handoff-member': {
+      event.preventDefault();
+      editHandoffMember();
+      break;
+    }
+    case 'edit-saved-member': {
+      event.preventDefault();
+      editSavedMember();
+      break;
+    }
     case 'edit-gym': {
       event.preventDefault();
       handleBackToGym();
@@ -17567,12 +18204,12 @@ function clearReferral(reason) {
 }
 
 // Returns the recruiter customer ID to send as `recruitedBy` on a subscription
-// POST, or null if there is none / the referrer is the subscriber themselves.
+// POST, or null if there is none / the referrer is the subscriber or the payer.
 function getRecruitedByForPayload() {
   const entry = getActiveReferral();
   if (!entry) return null;
-  const subscriberId = state.customerId ? Number(state.customerId) : null;
-  if (subscriberId && subscriberId === entry.ref) {
+  const ownIds = [subscriptionSubscriberId(), Number(state.customerId)];
+  if (ownIds.some((id) => id && id === Number(entry.ref))) {
     devWarn('[Referral] Self-referral detected, dropping ref:', entry.ref);
     clearReferral('self-referral');
     return null;
@@ -18606,31 +19243,6 @@ function resolveAddressCountryAlpha2(phoneCountryCode, postalCode) {
   return PHONE_COUNTRY_TO_ALPHA2[phoneDigits] || 'DK';
 }
 
-function syncCopiedCityField(sourceCityField, targetCityField, sourcePostalField) {
-  if (!targetCityField) return false;
-
-  const postalCode = sourcePostalField?.value?.trim() || '';
-  const normalizedCity = normalizeLookedUpCity(sourceCityField?.value);
-
-  if (!postalCode || !isDanishPostalCodeFormat(postalCode)) {
-    if (normalizedCity) {
-      setCityFieldEditable(targetCityField, { clearValue: false });
-      targetCityField.value = normalizedCity;
-    } else {
-      setCityFieldEditable(targetCityField);
-    }
-    return false;
-  }
-
-  if (normalizedCity) {
-    setCityFieldReadonly(targetCityField, normalizedCity);
-    return true;
-  }
-
-  setCityFieldEditable(targetCityField);
-  return false;
-}
-
 function isPostalLookupStillValid(postalInput, requestedPostalCode) {
   const currentPostal = postalInput?.value?.trim() || '';
   return currentPostal === requestedPostalCode && isDanishPostalCodeFormat(currentPostal);
@@ -18822,7 +19434,21 @@ async function handleApplyDiscount() {
         if (!state.selectedBusinessUnit) {
           throw new Error('Please select a gym location first');
         }
-        
+
+        await loadBusinessUnitSignupSettings(state.selectedBusinessUnit);
+        await ensureBuyerBirthDate();
+        if (blockMembershipAgeGate('checkout')) {
+          endApplyDiscountLoading();
+          return;
+        }
+        // Creating the order also creates a new child in BRP, with parental consent.
+        if (memberNeedsDeclaration()) {
+          document.querySelector('.consents-section')?.classList.add('error');
+          showDiscountError(t('form.guardian.declarationRequired'));
+          endApplyDiscountLoading();
+          return;
+        }
+
         // Create order first
         const ensuredOrderId = await ensureOrderCreated('discount-application');
         if (!ensuredOrderId) {
@@ -18931,6 +19557,24 @@ async function handleApplyDiscount() {
   try {
     const orderAPI = new OrderAPI();
 
+    if (otherPayerMode()) {
+      const alignedId = await ensureOrderCreated('discount-application');
+      if (!alignedId) {
+        if (state.orderAlignFailed) {
+          showDiscountError(t(
+            'form.member.orderMoveFailed',
+            'Medlemskabet kunne ikke flyttes til det valgte barn. Prøv igen.',
+          ));
+        }
+        state.orderAlignFailed = false;
+        state.memberCheckoutBlocked = false;
+        endApplyDiscountLoading();
+        return;
+      }
+      orderIdToUse = alignedId;
+      state.orderId = alignedId;
+    }
+
     // Ensure the order has the selected items before applying coupon
     if (!state.customerId) {
       throw new Error('Please log in or create an account to apply a discount');
@@ -18946,6 +19590,12 @@ async function handleApplyDiscount() {
           console.warn('[Discount] Existing order is not accessible. Creating a new order.');
           state.orderId = null;
           state.subscriptionAttachedOrderId = null;
+          parkedMisalignedOrderId = null;
+          await loadBusinessUnitSignupSettings(state.selectedBusinessUnit);
+          if (blockMembershipAgeGate('checkout')) {
+            endApplyDiscountLoading();
+            return;
+          }
           const ensuredOrderId = await ensureOrderCreated('discount-application');
           if (!ensuredOrderId) {
             throw new Error('Failed to create order for coupon application');
@@ -19099,6 +19749,11 @@ async function handleApplyDiscount() {
       
       // Show succinct success message
       showDiscountMessage(t('cart.discount.applied', 'Discount code applied successfully!'), 'success');
+      capturePostHog('discount_applied', {
+        discount_amount: state.totals.discountAmount,
+        order_value: newTotal,
+        currency: 'DKK',
+      });
       
       // Force a visual update by triggering a reflow
       if (DOM.cartTotal) {
@@ -19129,6 +19784,11 @@ async function handleApplyDiscount() {
         
         const newTotal = state.totals.cartTotal || state.totals.subtotal || 0;
         showDiscountMessage(t('cart.discount.applied', 'Discount code applied successfully!'), 'success');
+        capturePostHog('discount_applied', {
+          discount_amount: 0,
+          order_value: newTotal,
+          currency: 'DKK',
+        });
         
         // Highlight the new price in cart total elements and payment overview
         const cartTotalElements = document.querySelectorAll('[data-summary-field="cart-total"], .cart-total .total-amount, .total-amount[data-summary-field="cart-total"], [data-summary-field="order-total"], [data-summary-field="pay-now"], [data-summary-field="monthly-payment"]');
@@ -19243,79 +19903,6 @@ function clearDiscountMessage() {
   if (existingMessage) {
     existingMessage.remove();
   }
-}
-
-function handleSameAddressToggle(event) {
-  if (event.target.checked) {
-    copyAddressAndContactInfo();
-  } else {
-    clearParentFormFields();
-  }
-}
-
-function handleParentGuardianToggle(event) {
-  if (!DOM.parentGuardianForm) return;
-  const isChecked = event.target.checked;
-
-  DOM.parentGuardianForm.style.display = isChecked ? 'block' : 'none';
-  if (DOM.parentGuardianReminder) {
-    DOM.parentGuardianReminder.hidden = !isChecked;
-  }
-
-  clearParentFormFields();
-}
-
-function copyAddressAndContactInfo() {
-  const mappings = [
-    ['streetAddress', 'parentStreetAddress'],
-    ['postalCode', 'parentPostalCode'],
-    ['city', 'parentCity'],
-    ['email', 'parentEmail'],
-    ['countryCode', 'parentCountryCode'],
-    ['phoneNumber', 'parentPhoneNumber'],
-  ];
-
-  mappings.forEach(([sourceId, targetId]) => {
-    const source = document.getElementById(sourceId);
-    const target = document.getElementById(targetId);
-    if (!source || !target) return;
-
-    if (sourceId === 'city' && targetId === 'parentCity') {
-      const isReadonly = syncCopiedCityField(source, target, document.getElementById('postalCode'));
-      if (isReadonly) {
-        target.classList.add('readonly-field');
-      }
-      return;
-    }
-
-    target.value = source.value;
-    target.readOnly = true;
-    if (target.tagName === 'SELECT') {
-      target.value = source.value;
-      target.disabled = true;
-    }
-    target.classList.add('readonly-field');
-  });
-}
-
-function clearParentFormFields() {
-  const parentFields = [
-    'parentStreetAddress',
-    'parentPostalCode',
-    'parentCity',
-    'parentEmail',
-    'parentCountryCode',
-    'parentPhoneNumber',
-  ];
-
-  parentFields.forEach((fieldId) => {
-    const field = document.getElementById(fieldId);
-    if (!field) return;
-    field.value = '';
-    field.readOnly = false;
-    field.disabled = false;
-    field.classList.remove('readonly-field');
-  });
 }
 
 // Helper function to check if cart contains a campaign
@@ -22034,6 +22621,2132 @@ async function offerMobilePayChoiceIfAvailable(cardPaymentLink, payload, custome
   return true;
 }
 
+const MEMBERSHIP_AGE_FALLBACKS = {
+  buyer_under_18: 'Du skal være 18 år for at betale for medlemskabet.',
+  choose_student_youth: 'Du er under 18 år. Skift til student- og ungdomsmedlemskabet. En værge skal gennemføre tilmeldingen.',
+  choose_junior: 'Du er under 16 år. Skift til juniormedlemskabet. En forælder eller værge på 18 år skal købe det.',
+  invalid: 'Angiv fødselsdato.',
+};
+
+function normalizeBuyerBirthDate(value) {
+  if (typeof value === 'string') {
+    const match = value.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : null;
+  }
+  if (value && typeof value === 'object') {
+    const year = Number(value.year);
+    const month = Number(value.month);
+    const day = Number(value.day);
+    if (!year || !month || !day) return null;
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  return null;
+}
+
+/** Birth date already on the logged-in profile. No extra fetch. */
+function loggedInBuyerBirthDate() {
+  const customer = state.authenticatedCustomer;
+  if (!customer || typeof customer !== 'object') return null;
+  return normalizeBuyerBirthDate(customer.birthDate) || normalizeBuyerBirthDate(customer.dateOfBirth);
+}
+
+/** Fetch the profile again before an age check when the birth date is missing. */
+async function ensureBuyerBirthDate() {
+  if (!isUserAuthenticated() || state.customerId == null || loggedInBuyerBirthDate()) return;
+  try {
+    const customer = await authAPI.getCustomer(state.customerId);
+    if (customer?.birthDate || customer?.dateOfBirth) {
+      state.authenticatedCustomer = { ...(state.authenticatedCustomer || {}), ...customer };
+    }
+  } catch (error) {
+    devWarn('[signup] Could not refresh the birth date:', error);
+  }
+}
+
+function isBuyerFormHidden() {
+  const createSection = document.querySelector('[data-auth-section="create"]');
+  if (createSection && createSection.style.display === 'none') return true;
+  if (DOM.loginFormContainerWrapper && DOM.loginFormContainerWrapper.style.display === 'none') return true;
+  return false;
+}
+
+/**
+ * Age route for the selected membership.
+ * Reads #dateOfBirth while the buyer form is visible. When that field is missing
+ * or the form is hidden, uses state.authenticatedCustomer.birthDate / dateOfBirth.
+ * Module scope so this calls the imported productKind, not a local shadow.
+ */
+function routeCurrentMembership() {
+  const dateField = document.getElementById('dateOfBirth');
+  const birthDate = !dateField || isBuyerFormHidden()
+    ? loggedInBuyerBirthDate()
+    : normalizeBuyerBirthDate(dateField.value);
+  const buyerAge = ageInYears(birthDate, getTodayLocalDateString());
+  const kind = productKind(resolveSelectedAccessProduct());
+  // A logged-in customer has no birth date field to fill in, so an unknown age must not block them.
+  if (buyerAge == null && isUserAuthenticated() && (!dateField || isBuyerFormHidden())) {
+    return { action: kind === 'junior' ? 'junior_member_form' : 'continue' };
+  }
+  if (state.guardianHandoffActive && kind === 'studentYouth') {
+    if (buyerAge == null) return { action: 'block', reason: 'invalid' };
+    if (buyerAge < 18) return { action: 'block', reason: 'buyer_under_18' };
+    return { action: 'continue' };
+  }
+  return membershipAgeRoute({ buyerAge, productKind: kind });
+}
+
+const PENDING_MEMBER_ID = -1;
+
+function clearStoredJuniorMember() {
+  state.subscriptionUserId = null;
+  state.orderIsOtherPayer = null;
+  state.orderMemberKey = null;
+  state.pickedMemberId = null;
+  state.pickedMemberFirstName = null;
+  state.pickedMemberLastName = null;
+  state.existingMembers = [];
+  state.memberBirthDate = null;
+  state.guardianHandoffActive = false;
+  state.editingHandoffMember = false;
+  state.savedMemberCollapsed = false;
+  state.editingSavedMember = false;
+  state.addingMember = false;
+  state.memberPickBeforeAdd = null;
+  clearGuardianDeclaration();
+  hideMemberSavedMark();
+  state.existingMembersLoadedFor = null;
+  state.payerSubscriptions = [];
+  state.payerSubscriptionsKnown = false;
+  state.existingMembersSettled = false;
+  document.getElementById('parentGuardianForm')?.classList.remove('member-existing-selected');
+  try {
+    sessionStorage.removeItem(CHECKOUT_MEMBER_STORAGE_KEY);
+  } catch (error) {
+    devWarn('[member] Could not clear checkout member:', error);
+  }
+}
+
+/**
+ * The guardian flow and its age rules are for memberships only (campaign memberships included).
+ * 15-day passes, free trials, punch cards and day tickets never use them.
+ * selectedProductType is 'membership' for passes too, so the plan id decides.
+ */
+function isGuardianFlowPlan() {
+  if (state.selectedProductType === 'punch-card') return false;
+  if (!/^(membership|campaign)-/.test(String(state.membershipPlanId || ''))) return false;
+  return !isTrialPassProduct(resolveSelectedAccessProduct());
+}
+
+/** 'junior' | 'other' | 'unknown' | 'none'. Unknown means the plan or its product is not loaded yet. */
+function selectedJuniorStatus() {
+  if (state.selectedProductId == null || state.selectedProductId === '') return 'none';
+  if (state.selectedProductType !== 'punch-card' && !state.membershipPlanId) return 'unknown';
+  if (!isGuardianFlowPlan()) return 'other';
+  if (Number(state.selectedProductId) === 56) return 'junior';
+  const product = resolveSelectedAccessProduct();
+  if (!product) return 'unknown';
+  return productKind(product) === 'junior' ? 'junior' : 'other';
+}
+
+function readMemberForm() {
+  const text = (id) => {
+    const field = document.getElementById(id);
+    return typeof field?.value === 'string' ? field.value.trim() : '';
+  };
+  const countryCode = text('memberCountryCode');
+  const phoneNumber = text('memberPhoneNumber');
+  return {
+    firstName: text('memberFirstName'),
+    lastName: text('memberLastName'),
+    birthDate: text('memberDateOfBirth'),
+    email: text('memberEmail'),
+    countryCode,
+    phoneNumber,
+    phone: phoneNumber ? { countryCode, number: phoneNumber } : null,
+  };
+}
+
+function payerContact() {
+  const emailField = document.getElementById('email');
+  const email = (
+    (emailField && !isBuyerFormHidden() ? emailField.value : '')
+    || state.authenticatedEmail
+    || state.authenticatedCustomer?.email
+    || ''
+  ).trim().toLowerCase();
+  const customer = state.authenticatedCustomer || {};
+  const country = document.getElementById('countryCode')?.value
+    || customer.mobilePhone?.countryCode
+    || customer.phoneCountryCode
+    || '';
+  const number = document.getElementById('phoneNumber')?.value
+    || customer.mobilePhone?.number
+    || customer.phone
+    || '';
+  return { email, phone: normalizePhone(country, number) };
+}
+
+function currentMemberKey() {
+  if (state.pickedMemberId != null) {
+    return memberKey({ memberId: state.pickedMemberId });
+  }
+  const form = readMemberForm();
+  return memberKey({
+    payerId: state.customerId,
+    firstName: form.firstName,
+    lastName: form.lastName,
+    birthDate: form.birthDate,
+  });
+}
+
+function readStoredMember() {
+  try {
+    const raw = sessionStorage.getItem(CHECKOUT_MEMBER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    devWarn('[member] Could not read checkout member:', error);
+    return null;
+  }
+}
+
+/**
+ * People created in BRP this session, by payer, name and birth date. Kept until logout, also
+ * when the plan is picked again, so a retry after a failed payment does not create them twice.
+ */
+function readCreatedMembers() {
+  try {
+    return JSON.parse(sessionStorage.getItem(CREATED_MEMBERS_STORAGE_KEY) || '{}') || {};
+  } catch (error) {
+    devWarn('[member] Could not read created members:', error);
+    return {};
+  }
+}
+
+function rememberCreatedIdentity(identity, memberId) {
+  try {
+    sessionStorage.setItem(CREATED_MEMBERS_STORAGE_KEY, JSON.stringify({ ...readCreatedMembers(), [identity]: memberId }));
+  } catch (error) {
+    devWarn('[member] Could not store the created member:', error);
+  }
+}
+
+function writeStoredMember(record) {
+  state.subscriptionUserId = record.memberId;
+  // An existing order keeps the key it was made for, so ensureOrderCreated sees a changed child.
+  if (!state.orderId) state.orderMemberKey = record.memberKey;
+  try {
+    sessionStorage.setItem(CHECKOUT_MEMBER_STORAGE_KEY, JSON.stringify(record));
+  } catch (error) {
+    devWarn('[member] Could not store checkout member:', error);
+  }
+}
+
+function restoreStoredMemberForPayer(payerId) {
+  const stored = readStoredMember();
+  if (!stored || stored.memberId == null) return;
+  if (String(stored.payerId) !== String(payerId)) return;
+  state.subscriptionUserId = stored.memberId;
+  state.orderMemberKey = stored.memberKey || null;
+  state.orderIsOtherPayer = true;
+}
+
+let memberBlockNoticeAt = 0;
+
+function clearMemberBlock() {
+  if (!state.memberCheckoutBlocked) return;
+  state.memberCheckoutBlocked = false;
+  const messageDiv = document.getElementById('saveAccountMessage');
+  if (messageDiv) messageDiv.style.display = 'none';
+}
+
+function notifyMemberBlock(message) {
+  state.memberCheckoutBlocked = true;
+  const now = Date.now();
+  if (now - memberBlockNoticeAt < 1500) return;
+  memberBlockNoticeAt = now;
+  showSaveAccountMessage(message, 'error');
+  showToast(message, 'error');
+}
+
+function otherPayerPurchasesEnabled(settings) {
+  if (!settings || typeof settings !== 'object') return true;
+  if (settings.buySubscriptionsForOtherUsersInMobility === false) return false;
+  if (settings.buySubscriptionsForOtherUsersOnMobility === false) return false;
+  return true;
+}
+
+function accessProductPools() {
+  return [
+    ...(state.allRawProducts || []),
+    ...(state.subscriptions || []),
+    ...(state.campaignSubscriptions || []),
+    ...(state.dayPassSubscriptions || []),
+    ...(state.valueCards || []),
+    ...(state.campaignValueCards || []),
+  ];
+}
+
+function recordStudentYouthProductIds() {
+  const ids = [];
+  accessProductPools().forEach((product) => {
+    if (!product || product.id == null || productKind(product) !== 'studentYouth') return;
+    const id = Number(product.id);
+    if (Number.isFinite(id) && !ids.includes(id)) ids.push(id);
+  });
+  const signature = ids.join(',');
+  if (signature === state.studentYouthProductIdsKey) return ids;
+  state.studentYouthProductIds = ids;
+  state.studentYouthProductIdsKey = signature;
+  originalConsoleLog('[signup] student/youth product ids', ids);
+  return ids;
+}
+
+async function loadBusinessUnitSignupSettings(businessUnitId) {
+  const id = Number(businessUnitId);
+  if (!Number.isFinite(id) || id <= 0) return null;
+  if (state.businessUnitSettings && state.businessUnitSettingsId === id) {
+    recordStudentYouthProductIds();
+    return state.businessUnitSettings;
+  }
+  const url = buildApiUrl({
+    baseUrl: businessUnitsAPI.baseUrl,
+    useProxy: businessUnitsAPI.useProxy,
+    path: '/api/ver3/businessunits',
+  });
+  try {
+    const list = await requestJson({
+      url,
+      headers: {
+        'Accept-Language': getAcceptLanguageHeader(),
+        'Content-Type': 'application/json',
+      },
+    });
+    const unit = (Array.isArray(list) ? list : []).find((item) => Number(item?.id) === id);
+    const settings = unit?.settings && typeof unit.settings === 'object' ? unit.settings : null;
+    state.businessUnitSettings = settings;
+    state.businessUnitSettingsId = id;
+    const age = Number(settings?.ageAvoidParentalConsent);
+    state.ageAvoidParentalConsent = Number.isFinite(age) ? age : null;
+    recordStudentYouthProductIds();
+    originalConsoleLog(
+      '[signup] ageAvoidParentalConsent',
+      state.ageAvoidParentalConsent,
+      'businessUnit',
+      id,
+      'studentYouthProductIds',
+      state.studentYouthProductIds,
+    );
+    return settings;
+  } catch (error) {
+    devWarn('[signup] Could not read business unit settings:', error);
+    state.businessUnitSettings = null;
+    state.businessUnitSettingsId = id;
+    state.ageAvoidParentalConsent = null;
+    return null;
+  }
+}
+
+function bearerHeaders() {
+  const accessToken = typeof window.getAccessToken === 'function' ? window.getAccessToken() : null;
+  return {
+    'Accept-Language': getAcceptLanguageHeader(),
+    'Content-Type': 'application/json',
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+  };
+}
+
+function cacheCustomerTypeId(cacheKey, businessUnitId, id) {
+  state[cacheKey] = id;
+  state[`${cacheKey}BusinessUnit`] = Number(businessUnitId);
+}
+
+async function resolveNamedCustomerTypeId(businessUnitId, predicate, cacheKey) {
+  if (state[cacheKey] != null && state[`${cacheKey}BusinessUnit`] === Number(businessUnitId)) {
+    return state[cacheKey];
+  }
+  const url = buildApiUrl({
+    baseUrl: authAPI.baseUrl,
+    useProxy: authAPI.useProxy,
+    path: `/api/ver3/customertypes?businessUnit=${encodeURIComponent(businessUnitId)}`,
+  });
+  const data = await requestJson({ url, headers: bearerHeaders() });
+  const list = Array.isArray(data) ? data : [];
+  state.customerTypeCatalogueEmpty = list.length === 0;
+  const match = list.find((item) => predicate(String(item?.name || '')));
+  const id = match?.id != null ? Number(match.id) : null;
+  if (id != null) cacheCustomerTypeId(cacheKey, businessUnitId, id);
+  return id;
+}
+
+// The name catalogue is empty on this tenant. Scan subscription price lists.
+// A missing id is a gap, not the end of the catalogue: keep going so a later
+// type that lists the selected product is still found. Stop after several
+// misses in a row. The narrowest list that contains the product wins.
+async function loadPricedCustomerTypes(businessUnitId) {
+  const unitId = Number(businessUnitId);
+  if (state.pricedCustomerTypesBusinessUnit === unitId && Array.isArray(state.pricedCustomerTypes)) {
+    return state.pricedCustomerTypes;
+  }
+  const priced = [];
+  let consecutiveMisses = 0;
+  for (let typeId = 1; typeId <= 30; typeId += 1) {
+    const url = buildApiUrl({
+      baseUrl: authAPI.baseUrl,
+      useProxy: authAPI.useProxy,
+      path: `/api/ver3/products/subscriptions?businessUnit=${encodeURIComponent(businessUnitId)}&customerType=${typeId}`,
+    });
+    let data;
+    try {
+      data = await requestJson({ url, headers: bearerHeaders() });
+    } catch (error) {
+      if (error?.status === 403 || error?.status === 400) {
+        consecutiveMisses += 1;
+        if (consecutiveMisses >= 5) break;
+        continue;
+      }
+      throw error;
+    }
+    consecutiveMisses = 0;
+    const products = Array.isArray(data) ? data : [];
+    const productIds = [];
+    products.forEach((item) => {
+      const id = Number(item?.id);
+      if (Number.isFinite(id)) productIds.push(id);
+    });
+    if (productIds.length) priced.push({ id: typeId, productIds });
+  }
+  state.pricedCustomerTypes = priced;
+  state.pricedCustomerTypesBusinessUnit = unitId;
+  return priced;
+}
+
+async function resolvePricedCustomerTypeId(businessUnitId, productId, cacheKey) {
+  if (state[cacheKey] != null && state[`${cacheKey}BusinessUnit`] === Number(businessUnitId)) {
+    return state[cacheKey];
+  }
+  const priced = await loadPricedCustomerTypes(businessUnitId);
+  const chosen = choosePricedCustomerType(priced, productId);
+  if (chosen == null) {
+    originalConsoleLog('[other-payer] customer type price probe', {
+      product: Number(productId),
+      pricedTypeIds: priced.map((type) => type.id),
+      listingProduct: priced
+        .filter((type) => (type.productIds || []).some((id) => Number(id) === Number(productId)))
+        .map((type) => ({ id: type.id, products: type.productIds.length })),
+    });
+    return null;
+  }
+  cacheCustomerTypeId(cacheKey, businessUnitId, chosen);
+  originalConsoleLog('[other-payer] customer type from product price', { id: chosen, product: Number(productId) });
+  return chosen;
+}
+
+async function resolveCustomerTypeId(businessUnitId, predicate, cacheKey) {
+  const named = await resolveNamedCustomerTypeId(businessUnitId, predicate, cacheKey);
+  if (named != null) return named;
+  if (!state.customerTypeCatalogueEmpty) return null;
+  return resolvePricedCustomerTypeId(businessUnitId, state.selectedProductId, cacheKey);
+}
+
+function resolveJuniorCustomerTypeId(businessUnitId) {
+  return resolveCustomerTypeId(
+    businessUnitId,
+    (name) => /junior/i.test(name),
+    'juniorCustomerTypeId',
+  );
+}
+
+function resolveStudentYouthCustomerTypeId(businessUnitId) {
+  return resolveCustomerTypeId(
+    businessUnitId,
+    (name) => /student|youth|ungdom/i.test(name) && !/junior/i.test(name),
+    'studentYouthCustomerTypeId',
+  );
+}
+
+function otherPayerMode() {
+  if (!isGuardianFlowPlan()) return null;
+  if (state.guardianHandoffActive) return 'guardian';
+  return juniorMemberFormVisible() ? 'junior' : null;
+}
+
+function dropOrderForMemberChange() {
+  parkedMisalignedOrderId = null;
+  state.subscriptionUserId = null;
+  state.orderId = null;
+  state.subscriptionAttachedOrderId = null;
+  state.orderIsOtherPayer = null;
+  state.orderMemberKey = null;
+  state.fullOrder = null;
+  state.order = null;
+}
+
+function releaseOrderForMember(memberId) {
+  if (memberId == null || !state.orderId) return;
+  const key = memberKey({ memberId: Number(memberId) });
+  const ownsOrder = String(state.subscriptionUserId) === String(memberId) || state.orderMemberKey === key;
+  if (ownsOrder) dropOrderForMemberChange();
+}
+
+let memberOrderAlignQueue = Promise.resolve();
+
+function alignStoredOrderToPickedMember() {
+  const memberId = Number(state.pickedMemberId);
+  if (!state.orderId || !Number.isFinite(memberId) || memberId === PENDING_MEMBER_ID) return;
+  memberOrderAlignQueue = memberOrderAlignQueue.then(() => moveStoredOrderToMember(memberId)).catch((error) => {
+    devWarn('[checkout] Could not move the order after the child changed:', error);
+  });
+}
+
+async function moveStoredOrderToMember(memberId) {
+  if (!state.orderId || Number(state.pickedMemberId) !== Number(memberId)) return;
+  const key = currentMemberKey();
+  if (state.orderIsOtherPayer === true && state.orderMemberKey === key) {
+    state.subscriptionUserId = Number(memberId);
+    if (state.currentStep === 4) updatePaymentOverview();
+    return;
+  }
+  const hadSubscription = state.subscriptionAttachedOrderId === state.orderId;
+  const orderId = state.orderId;
+  const moved = await retargetStoredOrder(memberId, key);
+  if (Number(state.pickedMemberId) !== Number(memberId)) return;
+  if (String(state.orderId) !== String(orderId)) return;
+  if (!moved) {
+    dropOrderForMemberChange();
+    state.subscriptionUserId = Number(memberId);
+    state.orderMemberKey = key;
+    if (hadSubscription) {
+      showToast(t(
+        'form.member.orderRestarted',
+        'Ordren starter forfra, fordi barnet blev skiftet.',
+      ), 'info');
+    }
+  }
+  if (state.currentStep === 4) updatePaymentOverview();
+}
+
+let memberEnsureInflight = null;
+
+async function ensureMemberCustomer() {
+  if (memberEnsureInflight) return memberEnsureInflight;
+  memberEnsureInflight = ensureMemberCustomerOnce();
+  try {
+    return await memberEnsureInflight;
+  } finally {
+    memberEnsureInflight = null;
+  }
+}
+
+/** True when a new person would be created without the guardian having confirmed anything. */
+function memberNeedsDeclaration() {
+  if (!guardianDeclarationRequired() || document.getElementById('guardianDeclaration')?.checked) return false;
+  return state.pickedMemberId == null || Number(state.pickedMemberId) === PENDING_MEMBER_ID;
+}
+
+const memberBirthDateLookups = new Map();
+
+/** People already on the account come without a birth date. BRP may refuse the lookup: then null. */
+async function lookupMemberBirthDate(memberId) {
+  const known = (state.existingMembers || []).find((person) => String(person.id) === String(memberId))?.birthDate;
+  if (known) return known;
+  if (!memberBirthDateLookups.has(memberId)) {
+    try {
+      const customer = await requestJson({
+        url: buildApiUrl({
+          baseUrl: authAPI.baseUrl,
+          useProxy: authAPI.useProxy,
+          path: `/api/ver3/customers/${memberId}`,
+        }),
+        headers: bearerHeaders(),
+      });
+      memberBirthDateLookups.set(memberId, normalizeBuyerBirthDate(customer?.birthDate) || null);
+    } catch (error) {
+      // Not remembered, so the next checkout tries again.
+      devWarn('[member] Could not look up the birth date:', error);
+      return null;
+    }
+  }
+  return memberBirthDateLookups.get(memberId);
+}
+
+/** Use this BRP customer for the new person in the form. */
+function adoptMember({ payerId, memberId, identity, birthDate }) {
+  state.memberBirthDate = birthDate;
+  if (Number(state.pickedMemberId) === PENDING_MEMBER_ID) {
+    state.existingMembers = (state.existingMembers || [])
+      .filter((person) => Number(person.id) !== Number(memberId))
+      .map((person) => (Number(person.id) === PENDING_MEMBER_ID ? { ...person, id: memberId } : person));
+    state.pickedMemberId = memberId;
+    renderExistingMembers(state.existingMembers);
+  }
+  writeStoredMember({ payerId, memberId, memberKey: currentMemberKey() });
+  rememberCreatedIdentity(identity, memberId);
+  clearMemberBlock();
+  return memberId;
+}
+
+async function ensureMemberCustomerOnce() {
+  const mode = otherPayerMode();
+  const payerId = Number(state.customerId);
+  if (!mode || !Number.isFinite(payerId)) return null;
+
+  const settings = await loadBusinessUnitSignupSettings(state.selectedBusinessUnit);
+  if (!otherPayerPurchasesEnabled(settings)) {
+    notifyMemberBlock(t('form.member.unavailable', 'Junior kan ikke købes online lige nu.'));
+    return null;
+  }
+
+  if (mode === 'junior') await loadExistingMembers(payerId);
+
+  const key = currentMemberKey();
+  const stored = readStoredMember();
+  if (stored && String(stored.payerId) === String(payerId) && stored.memberKey === key && stored.memberId != null) {
+    const storedBlocking = mode === 'junior' ? memberBlockingMembership({ id: stored.memberId }) : null;
+    if (storedBlocking) {
+      notifyMemberBlock(memberBlockMessage(storedBlocking));
+      return null;
+    }
+    state.subscriptionUserId = stored.memberId;
+    if (!state.orderId) state.orderMemberKey = key;
+    clearMemberBlock();
+    return stored.memberId;
+  }
+
+  if (state.pickedMemberId != null && Number(state.pickedMemberId) !== PENDING_MEMBER_ID) {
+    const memberId = Number(state.pickedMemberId);
+    const blocking = mode === 'junior' ? memberBlockingMembership({ id: memberId }) : null;
+    if (blocking) {
+      notifyMemberBlock(memberBlockMessage(blocking));
+      return null;
+    }
+    if (mode === 'junior') {
+      const age = ageInYears(await lookupMemberBirthDate(memberId), getTodayLocalDateString());
+      if (age != null && age >= 16) {
+        notifyMemberBlock(t('form.member.under16', 'Junior er til børn under 16 år.'));
+        return null;
+      }
+    }
+    writeStoredMember({ payerId, memberId, memberKey: key });
+    clearMemberBlock();
+    return memberId;
+  }
+
+  const confirmingNewChild = state.addingMember === true
+    || Number(state.pickedMemberId) === PENDING_MEMBER_ID
+    || savedMemberIsCollapsed();
+  if (mode === 'junior' && !confirmingNewChild) {
+    notifyMemberBlock(t('form.member.pickWithoutMembership', 'Vælg et barn uden medlemskab, eller tilføj et nyt.'));
+    return null;
+  }
+
+  const form = readMemberForm();
+  if (!form.firstName || !form.lastName || !form.birthDate) {
+    notifyMemberBlock(t('form.member.required', 'Udfyld barnets navn og fødselsdato.'));
+    return null;
+  }
+
+  const memberAge = ageInYears(form.birthDate, getTodayLocalDateString());
+  if (mode === 'junior' && (memberAge == null || memberAge >= 16)) {
+    notifyMemberBlock(t('form.member.under16', 'Junior er til børn under 16 år.'));
+    return null;
+  }
+  if (mode === 'guardian' && (memberAge == null || memberAge < 16 || memberAge > 17)) {
+    notifyMemberBlock(t('form.member.youthAge', 'Værgen kan kun gennemføre for en 16- eller 17-årig.'));
+    return null;
+  }
+  if (mode === 'guardian' && !form.email) {
+    notifyMemberBlock(t('form.member.emailRequired', 'E-mailen skal være den unges egen.'));
+    return null;
+  }
+
+  const payer = payerContact();
+  if (form.email && payer.email && form.email.toLowerCase() === payer.email) {
+    notifyMemberBlock(mode === 'guardian'
+      ? t('form.member.emailOwn', 'E-mailen skal være den unges egen, ikke værgens.')
+      : t('form.member.ownEmail', 'Barnets e-mail skal være barnets egen.'));
+    return null;
+  }
+
+  if (memberNeedsDeclaration()) {
+    notifyMemberBlock(t('form.guardian.declarationRequired'));
+    return null;
+  }
+
+  const identity = memberKey({ payerId, ...form });
+  const createdEarlier = readCreatedMembers()[identity];
+  if (createdEarlier != null) {
+    const blocking = mode === 'junior' ? memberBlockingMembership({ id: createdEarlier, createdThisSession: true }) : null;
+    if (blocking) {
+      notifyMemberBlock(memberBlockMessage(blocking));
+      return null;
+    }
+    return adoptMember({ payerId, memberId: createdEarlier, identity, birthDate: form.birthDate });
+  }
+
+  let phone = null;
+  const memberPhone = normalizePhone(form.countryCode, form.phoneNumber);
+  if (memberPhone && !(payer.phone && payer.phone.country === memberPhone.country && payer.phone.number === memberPhone.number)) {
+    phone = memberPhone;
+  }
+
+  const customerType = mode === 'guardian'
+    ? await resolveStudentYouthCustomerTypeId(state.selectedBusinessUnit)
+    : await resolveJuniorCustomerTypeId(state.selectedBusinessUnit);
+  if (customerType == null) {
+    notifyMemberBlock(mode === 'guardian'
+      ? t('form.member.noYouthType', 'Student- og ungdomsmedlemskabet kan ikke oprettes lige nu.')
+      : t('form.member.noJuniorType', 'Junior kan ikke oprettes lige nu.'));
+    return null;
+  }
+
+  const body = buildOtherUserBody({
+    member: {
+      firstName: form.firstName,
+      lastName: form.lastName,
+      birthDate: form.birthDate,
+      email: form.email,
+      phone,
+    },
+    businessUnit: Number(state.selectedBusinessUnit),
+    customerType,
+    appId: BOULDERS_GOACTIVE_APP_ID,
+    otherUserType: 'CHILD',
+  });
+  delete body.password;
+  if (body.email && payer.email && body.email.toLowerCase() === payer.email) delete body.email;
+  if (body.mobilePhone && payer.phone && String(body.mobilePhone.number) === payer.phone.number) {
+    delete body.mobilePhone;
+  }
+
+  const created = await authAPI.createOtherUser(payerId, body);
+  const memberId = created?.id != null ? Number(created.id) : null;
+  if (memberId == null) {
+    notifyMemberBlock(t('form.member.createFailed', 'Barnet kunne ikke oprettes. Prøv igen.'));
+    return null;
+  }
+  originalConsoleLog('[other-payer] otheruser', { id: memberId, created: created?.created === true, mode });
+  // BRP matches on email, so a typo can point at somebody else. Going to checkout again with
+  // the same email confirms it; a retry within the same click does not.
+  const warned = state.memberEmailWarning;
+  const confirmed = warned?.email === form.email.toLowerCase()
+    && warned.payerId === payerId
+    && warned.click !== checkoutClicks;
+  if (created.created === false && form.email && !confirmed) {
+    state.memberEmailWarning = { email: form.email.toLowerCase(), payerId, click: checkoutClicks };
+    const message = t('form.member.emailInUse')
+      .replaceAll('{email}', () => form.email)
+      .replaceAll('{name}', () => form.firstName);
+    notifyMemberBlock(message);
+    showCartNotice(message);
+    return null;
+  }
+  return adoptMember({ payerId, memberId, identity, birthDate: form.birthDate });
+}
+
+function memberBlockIsVisible() {
+  const form = document.getElementById('parentGuardianForm');
+  return Boolean(
+    form
+    && !form.hidden
+    && form.style.display !== 'none'
+    && !form.classList.contains('is-awaiting-payer'),
+  );
+}
+
+function createSectionIsVisible() {
+  const createSection = document.querySelector('[data-auth-section="create"]');
+  return Boolean(createSection && createSection.style.display !== 'none');
+}
+
+function memberDraftHasValue() {
+  const form = readMemberForm();
+  return Boolean(form.firstName || form.lastName || form.birthDate || form.email);
+}
+
+function memberDisplayName() {
+  if (state.pickedMemberId != null && state.pickedMemberFirstName) {
+    return state.pickedMemberFirstName.trim();
+  }
+  return (document.getElementById('memberFirstName')?.value || '').trim();
+}
+
+function memberFullName() {
+  if (state.pickedMemberId != null) {
+    const picked = [state.pickedMemberFirstName, state.pickedMemberLastName].filter(Boolean).join(' ').trim();
+    if (picked) return picked;
+  }
+  const first = (document.getElementById('memberFirstName')?.value || '').trim();
+  const last = (document.getElementById('memberLastName')?.value || '').trim();
+  const typed = [first, last].filter(Boolean).join(' ');
+  if (typed) return typed;
+  return memberDisplayName();
+}
+
+function memberOnThisOrder() {
+  return state.pickedMemberId != null
+    || savedMemberIsCollapsed()
+    || state.editingSavedMember === true;
+}
+
+function currentMemberId() {
+  if (state.pickedMemberId != null) return String(state.pickedMemberId);
+  if (state.subscriptionUserId != null && (savedMemberIsCollapsed() || state.editingSavedMember === true)) {
+    return String(state.subscriptionUserId);
+  }
+  return null;
+}
+
+function currentMemberRecord() {
+  const id = currentMemberId();
+  if (!id) return null;
+  return (state.existingMembers || []).find((person) => String(person.id) === id) || null;
+}
+
+function memberBirthDateLabel() {
+  const birth = normalizeBuyerBirthDate(
+    document.getElementById('memberDateOfBirth')?.value || state.memberBirthDate || ''
+  );
+  if (!birth) return '';
+  const [year, month, day] = birth.split('-');
+  return `${day}.${month}.${year}`;
+}
+
+function memberSummaryDetail() {
+  const date = memberBirthDateLabel();
+  const age = memberAgeShort();
+  if (date && age) return `${date} · ${age}`;
+  return date || age;
+}
+
+function memberDescribedBy(id, hasError) {
+  if (id === 'memberDateOfBirth') {
+    return hasError ? 'memberDateOfBirthError memberAgeStatus' : 'memberAgeStatus';
+  }
+  return hasError ? `${id}Error` : '';
+}
+
+function applyMemberFieldErrors(errors, { animate = false, toast = false, scroll = false } = {}) {
+  let firstId = null;
+  MEMBER_ERROR_FIELDS.forEach((id) => {
+    const field = document.getElementById(id);
+    const message = errors[id];
+    const errorNode = document.getElementById(`${id}Error`);
+    const group = field?.closest('.form-group');
+    if (message) {
+      if (!firstId) firstId = id;
+      group?.classList.add('error');
+      if (errorNode) errorNode.textContent = message;
+      if (field) {
+        field.setAttribute('aria-invalid', 'true');
+        field.setAttribute('aria-describedby', memberDescribedBy(id, true));
+      }
+      if (animate) highlightFieldError(id, true);
+      if (id === 'memberEmail') {
+        const emailGroup = document.getElementById('memberEmailGroup');
+        if (emailGroup) emailGroup.hidden = false;
+      }
+    } else if (field) {
+      group?.classList.remove('error');
+      if (errorNode) errorNode.textContent = '';
+      field.removeAttribute('aria-invalid');
+      const describedBy = memberDescribedBy(id, false);
+      if (describedBy) field.setAttribute('aria-describedby', describedBy);
+      else field.removeAttribute('aria-describedby');
+    }
+  });
+  if (firstId && scroll) document.getElementById(firstId)?.scrollIntoView({ block: 'nearest' });
+  if (firstId && toast) showToast(errors[firstId], 'error');
+  return firstId;
+}
+
+function clearMemberFieldErrors() {
+  applyMemberFieldErrors({});
+}
+
+function validateMemberFields() {
+  if (state.pickedMemberId != null) return { ok: true, errors: {} };
+  const form = readMemberForm();
+  const errors = {};
+  const mode = state.guardianHandoffActive ? 'guardian' : 'junior';
+  if (!form.firstName) errors.memberFirstName = t('form.member.error.firstName', 'Indtast fornavn.');
+  if (!form.lastName) errors.memberLastName = t('form.member.error.lastName', 'Indtast efternavn.');
+  const birth = normalizeBuyerBirthDate(form.birthDate);
+  const age = birth ? ageInYears(birth, getTodayLocalDateString()) : null;
+  const status = memberAgeStatus(age, mode);
+  if (!birth || status === 'empty' || status === 'invalid') {
+    errors.memberDateOfBirth = t('form.member.error.birthDate', 'Angiv en gyldig fødselsdato.');
+  } else if (status === 'junior-bad' || status === 'youth-bad') {
+    const key = status === 'junior-bad' ? 'form.member.ageJuniorBad' : 'form.member.ageYouthBad';
+    errors.memberDateOfBirth = t(key).replaceAll('{age}', String(age));
+  }
+  if (mode === 'guardian' && !form.email) {
+    errors.memberEmail = t('form.member.emailRequired', 'E-mailen skal være den unges egen.');
+  }
+  const payer = payerContact();
+  if (form.email && payer.email && form.email.toLowerCase() === payer.email) {
+    errors.memberEmail = mode === 'guardian'
+      ? t('form.member.emailOwn', 'E-mailen skal være den unges egen, ikke værgens.')
+      : t('form.member.ownEmail', 'Barnets e-mail skal være barnets egen.');
+  }
+  return { ok: Object.keys(errors).length === 0, errors };
+}
+
+function rejectInvalidMemberFields(options) {
+  if (!memberBlockIsVisible() || state.pickedMemberId != null) return false;
+  const result = validateMemberFields();
+  if (result.ok) {
+    clearMemberFieldErrors();
+    return false;
+  }
+  if (state.guardianHandoffActive && !state.editingHandoffMember) {
+    state.editingHandoffMember = true;
+    syncMemberFieldVisibility();
+  }
+  applyMemberFieldErrors(result.errors, options);
+  return true;
+}
+
+function clearMemberFieldErrorIfPassing(id) {
+  const group = document.getElementById(id)?.closest('.form-group');
+  if (!group?.classList.contains('error')) return;
+  applyMemberFieldErrors(validateMemberFields().errors);
+}
+
+function savedMemberIsCollapsed() {
+  return state.savedMemberCollapsed === true && state.editingSavedMember !== true;
+}
+
+function memberAgeShort() {
+  const birth = normalizeBuyerBirthDate(
+    document.getElementById('memberDateOfBirth')?.value || state.memberBirthDate || ''
+  );
+  const age = birth ? ageInYears(birth, getTodayLocalDateString()) : null;
+  if (age == null || age < 0 || age > 120) return '';
+  return t('form.member.ageShort', '{age} år').replaceAll('{age}', String(age));
+}
+
+let memberSavedMarkTimer = null;
+
+function hideMemberSavedMark() {
+  clearTimeout(memberSavedMarkTimer);
+  const mark = document.getElementById('memberSavedMark');
+  if (!mark) return;
+  mark.hidden = true;
+  mark.classList.remove('is-leaving');
+}
+
+function showMemberSavedMark() {
+  const mark = document.getElementById('memberSavedMark');
+  if (!mark) return;
+  mark.classList.remove('is-leaving');
+  mark.hidden = false;
+  mark.textContent = t('form.member.savedMark', 'Gemt');
+  clearTimeout(memberSavedMarkTimer);
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  memberSavedMarkTimer = setTimeout(() => {
+    if (reduced || mark.hidden) {
+      mark.hidden = true;
+      return;
+    }
+    mark.classList.add('is-leaving');
+    mark.addEventListener('animationend', () => {
+      mark.hidden = true;
+      mark.classList.remove('is-leaving');
+    }, { once: true });
+  }, 2200);
+}
+
+function clearSavedMemberCollapse() {
+  state.savedMemberCollapsed = false;
+  state.editingSavedMember = false;
+  hideMemberSavedMark();
+}
+
+function ageStatusText() {
+  const birth = normalizeBuyerBirthDate(document.getElementById('memberDateOfBirth')?.value || '');
+  const age = birth ? ageInYears(birth, getTodayLocalDateString()) : null;
+  const mode = state.guardianHandoffActive ? 'guardian' : 'junior';
+  const status = memberAgeStatus(age, mode);
+  if (status === 'empty') return '';
+  if (status === 'invalid') return t('form.member.error.birthDate', 'Angiv en gyldig fødselsdato.');
+  const keys = {
+    'junior-ok': 'form.member.ageJuniorOk',
+    'junior-bad': 'form.member.ageJuniorBad',
+    'youth-ok': 'form.member.ageYouthOk',
+    'youth-bad': 'form.member.ageYouthBad',
+  };
+  return t(keys[status]).replaceAll('{age}', String(age));
+}
+
+function clearMemberBirthBounds() {
+  const field = document.getElementById('memberDateOfBirth');
+  if (!field || (!field.min && !field.max)) return;
+  field.min = '';
+  field.max = '';
+}
+
+function updateMemberAgeStatus() {
+  const el = document.getElementById('memberAgeStatus');
+  if (!el) return;
+  clearMemberBirthBounds();
+  const birth = normalizeBuyerBirthDate(document.getElementById('memberDateOfBirth')?.value || '');
+  const age = birth ? ageInYears(birth, getTodayLocalDateString()) : null;
+  const status = memberAgeStatus(age, state.guardianHandoffActive ? 'guardian' : 'junior');
+  el.classList.remove('is-ok', 'is-bad');
+  if (status === 'empty') {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.hidden = false;
+  el.textContent = ageStatusText();
+  el.classList.add(status === 'junior-ok' || status === 'youth-ok' ? 'is-ok' : 'is-bad');
+}
+
+function syncMemberFieldVisibility() {
+  const form = document.getElementById('parentGuardianForm');
+  const fields = document.getElementById('memberNewFields');
+  const summary = document.getElementById('memberSummary');
+  if (!form || !fields) return;
+  const people = Number(state.existingMemberCount) || 0;
+  const handoffCollapsed = state.guardianHandoffActive === true && state.editingHandoffMember !== true;
+  const pickerCollapsed = people > 0
+    && state.pickedMemberId == null
+    && state.addingMember !== true
+    && !memberDraftHasValue();
+  const picked = state.pickedMemberId != null;
+  const savedCollapsed = savedMemberIsCollapsed();
+  const showOrderSummary = handoffCollapsed || picked || savedCollapsed;
+  form.classList.toggle('member-existing-selected', picked);
+  form.classList.toggle('member-saved', savedCollapsed);
+  fields.hidden = handoffCollapsed || pickerCollapsed || picked || savedCollapsed;
+  if (summary) {
+    summary.hidden = !showOrderSummary;
+    const emailEl = document.getElementById('memberSummaryEmail');
+    const ageEl = document.getElementById('memberSummaryAge');
+    const edit = summary.querySelector('.member-summary-edit');
+    if (handoffCollapsed) {
+      if (emailEl) {
+        emailEl.hidden = false;
+        emailEl.textContent = (document.getElementById('memberEmail')?.value || '').trim();
+      }
+      if (ageEl) ageEl.hidden = true;
+      if (edit) {
+        // Once created in BRP the person can no longer be edited here.
+        edit.hidden = picked && Number(state.pickedMemberId) !== PENDING_MEMBER_ID;
+        edit.dataset.action = 'edit-handoff-member';
+      }
+    } else if (picked || savedCollapsed) {
+      const detail = memberSummaryDetail();
+      if (emailEl) emailEl.hidden = true;
+      if (ageEl) {
+        ageEl.hidden = !detail;
+        ageEl.textContent = detail;
+      }
+      if (edit) {
+        edit.hidden = picked || !savedCollapsed;
+        edit.dataset.action = 'edit-saved-member';
+      }
+      summary.hidden = !detail && !(edit && !edit.hidden);
+    }
+  }
+  if (savedCollapsed) {
+    const message = document.getElementById('saveAccountMessage');
+    if (message) message.style.display = 'none';
+  }
+}
+
+function juniorPickerActive() {
+  return state.guardianHandoffActive !== true && juniorMemberFormVisible();
+}
+
+function updateMemberSaveButtonState() {
+  const button = document.getElementById('saveAccountButton');
+  if (!button || button.dataset.action !== 'save-member') return;
+  const pickedBlocked = state.pickedMemberId != null && Boolean(memberBlockingMembership({ id: state.pickedMemberId }));
+  if (juniorPickerActive() && (state.addingMember === true || state.pickedMemberId == null || pickedBlocked)) {
+    button.disabled = true;
+    button.classList.remove('valid');
+    return;
+  }
+  button.disabled = false;
+  button.classList.toggle('valid', state.pickedMemberId != null);
+}
+
+/** The new child not yet created in BRP. An order covers one child, so there is at most one. */
+function pendingNewMember() {
+  return (state.existingMembers || []).find((person) => Number(person.id) === PENDING_MEMBER_ID) || null;
+}
+
+/** With a new child in the list the button edits that child, otherwise it starts a new one. */
+function syncAddMemberCopy() {
+  const pending = pendingNewMember();
+  const label = document.getElementById('addAnotherMemberText');
+  const icon = document.getElementById('addAnotherMemberIcon');
+  const title = document.getElementById('memberNewTitle');
+  if (label) {
+    label.textContent = pending
+      ? t('form.member.editNew').replaceAll('{name}', () => pending.firstName)
+      : t('form.member.addAnother');
+  }
+  if (icon) icon.textContent = pending ? '✎' : '+';
+  if (title) title.textContent = t(pending ? 'form.member.editTitle' : 'form.member.newChild');
+}
+
+function refreshMemberCopy() {
+  syncAddMemberCopy();
+  const handoff = state.guardianHandoffActive === true;
+  const name = memberDisplayName();
+  const onThisOrder = memberOnThisOrder() && !handoff;
+  const heading = onThisOrder || savedMemberIsCollapsed() || (handoff && !state.editingHandoffMember) ? memberFullName() : name;
+  const title = document.getElementById('memberFormTitle');
+  const hint = document.getElementById('memberFormHint');
+  const picker = juniorPickerActive();
+  const eyebrow = document.getElementById('memberProductEyebrow');
+  if (eyebrow) eyebrow.hidden = !picker;
+  const onePerOrder = document.getElementById('memberOnePerOrder');
+  if (onePerOrder) onePerOrder.hidden = !picker;
+  if (title) {
+    title.textContent = picker
+      ? t('form.member.title')
+      : (heading || t(handoff ? 'form.member.youthTitle' : 'form.member.title'));
+  }
+  if (hint && picker) {
+    hint.hidden = false;
+    hint.textContent = t('form.member.roleHint');
+  } else if (hint) {
+    if (savedMemberIsCollapsed() || onThisOrder) {
+      hint.hidden = true;
+    } else {
+      hint.hidden = false;
+      if (handoff) {
+        hint.textContent = ageStatusText() || t('form.member.youthHint', 'Medlemskabet gælder den unge.');
+      } else if (name) {
+        hint.textContent = t('form.member.productJunior', 'Junior');
+      } else {
+        hint.textContent = t('form.member.roleHint', 'Medlemskabet gælder barnet.');
+      }
+    }
+  }
+  syncGuardianDeclaration();
+  updatePayerAgeNotice();
+  const both = memberBlockIsVisible() && createSectionIsVisible();
+  const payerFirst = juniorAwaitingPayer() && createSectionIsVisible();
+  const buyerStep = document.getElementById('buyerRoleStep');
+  const memberStep = document.getElementById('memberRoleStep');
+  if (buyerStep) {
+    buyerStep.hidden = handoff || !(both || payerFirst);
+    buyerStep.textContent = payerFirst ? '1' : (both && !handoff ? '2' : '1');
+  }
+  if (memberStep) {
+    memberStep.hidden = handoff || !(both || payerFirst);
+    memberStep.textContent = payerFirst ? '2' : '1';
+  }
+  const button = document.getElementById('saveAccountButton');
+  if (button && button.dataset.action === 'save-member' && button.dataset.saving !== '1') {
+    if (picker && state.addingMember === true) {
+      button.textContent = t('form.member.saveChildFirst', 'Gem barnet først');
+      button.setAttribute('data-i18n-key', 'form.member.saveChildFirst');
+    } else if (picker && state.pickedMemberId == null) {
+      button.textContent = t('form.member.continue', 'Fortsæt');
+      button.setAttribute('data-i18n-key', 'form.member.continue');
+    } else if (state.pickedMemberId != null && name) {
+      button.textContent = t('form.member.continueWith', 'Fortsæt med {name}').replaceAll('{name}', name);
+      button.setAttribute('data-i18n-key', 'form.member.continueWith');
+    } else {
+      button.textContent = t('form.member.save', 'Gem');
+      button.setAttribute('data-i18n-key', 'form.member.save');
+    }
+  }
+  const newChrome = document.getElementById('memberNewChrome');
+  const addChildButton = document.getElementById('addChildButton');
+  if (newChrome) newChrome.hidden = handoff;
+  if (addChildButton) addChildButton.hidden = handoff;
+  updateMemberAgeStatus();
+  updateMemberSaveButtonState();
+  syncMemberFieldVisibility();
+  refreshMemberSectionLabels();
+}
+
+function refreshMemberSectionLabels() {
+  const current = document.getElementById('memberCurrentLabel');
+  const existingLabel = document.getElementById('existingMemberLabel');
+  const handoff = state.guardianHandoffActive === true;
+  const onThisOrder = memberOnThisOrder() && !handoff;
+  if (current) {
+    current.hidden = juniorPickerActive() || !(onThisOrder || handoff);
+    if (handoff) current.textContent = t('form.member.onThisOrder', 'På dette medlemskab');
+    if (onThisOrder) {
+      const isNew = state.pickedMemberId == null && currentMemberRecord()?.createdThisSession === true;
+      current.textContent = isNew
+        ? t('form.member.newOnThisOrder', 'Medlemskabet oprettes til')
+        : t('form.member.onThisOrder', 'På dette medlemskab');
+    }
+  }
+  if (existingLabel) {
+    if (juniorPickerActive()) {
+      existingLabel.hidden = true;
+      return;
+    }
+    const currentId = currentMemberId();
+    const others = (state.existingMembers || []).filter((person) => !currentId || String(person.id) !== currentId);
+    existingLabel.hidden = others.length === 0;
+    if (others.length) existingLabel.textContent = t('form.member.alreadySignedUp', 'Allerede oprettet');
+  }
+}
+
+function placeMemberForm(show, afterPayer) {
+  const form = document.getElementById('parentGuardianForm');
+  const createSection = document.querySelector('[data-auth-section="create"]');
+  if (!form || !createSection) return;
+  form.classList.remove('is-revealed');
+  if (show && createSectionIsVisible() && !afterPayer) {
+    createSection.parentElement?.insertBefore(form, createSection);
+    return;
+  }
+  createSection.insertAdjacentElement('afterend', form);
+}
+
+function juniorAwaitingPayer() {
+  if (selectedJuniorStatus() !== 'junior' || state.guardianHandoffActive === true) return false;
+  return !(isUserAuthenticated() && state.customerId != null);
+}
+
+function setMemberAwaitingPayer(form, awaiting) {
+  if (!form) return;
+  form.classList.toggle('is-awaiting-payer', awaiting);
+  if (awaiting) form.setAttribute('aria-disabled', 'true');
+  else form.removeAttribute('aria-disabled');
+  const waiting = document.getElementById('memberWaiting');
+  if (waiting) waiting.hidden = !awaiting;
+  form.querySelectorAll(':scope > :not(#memberWaiting)').forEach((el) => {
+    if (awaiting) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  });
+}
+
+function setupMemberFormUx() {
+  if (setupMemberFormUx.done) return;
+  setupMemberFormUx.done = true;
+  ['memberFirstName', 'memberLastName', 'memberDateOfBirth', 'memberEmail'].forEach((id) => {
+    const field = document.getElementById(id);
+    if (!field) return;
+    const onEdit = () => {
+      clearMemberFieldErrorIfPassing(id);
+      refreshMemberCopy();
+      checkSaveAccountButtonState();
+    };
+    field.addEventListener('input', onEdit);
+    field.addEventListener('change', onEdit);
+  });
+}
+
+/** Junior and 16-17 handoff purchases: an adult pays on behalf of a child. */
+function guardianDeclarationRequired() {
+  return isGuardianFlowPlan() && (selectedJuniorStatus() === 'junior' || state.guardianHandoffActive === true);
+}
+
+function guardianDeclarationSubject() {
+  const birth = document.getElementById('memberDateOfBirth')?.value || state.memberBirthDate || '';
+  return `${memberFullName()}|${birth}`;
+}
+
+function clearGuardianDeclaration() {
+  state.guardianDeclarationSubject = null;
+  const box = document.getElementById('guardianDeclaration');
+  if (box) box.checked = false;
+}
+
+/**
+ * The declaration names one child, so changing the child clears it.
+ * It is never stored: every purchase needs a fresh confirmation.
+ */
+function syncGuardianDeclaration() {
+  const box = document.getElementById('guardianDeclaration');
+  const row = document.getElementById('guardianDeclarationRow');
+  const text = document.getElementById('guardianDeclarationText');
+  if (!box || !row || !text) return;
+  const required = guardianDeclarationRequired();
+  if (box.checked && (!required || state.guardianDeclarationSubject !== guardianDeclarationSubject())) {
+    clearGuardianDeclaration();
+  }
+  row.hidden = !required;
+  box.required = required;
+  text.textContent = t('form.guardian.declaration')
+    .replaceAll('{name}', () => memberDisplayName() || t('form.guardian.declarationChild'));
+  // Members re-render during checkout; that must not re-enable the button.
+  if (!state.checkoutInProgress) updateCheckoutButton();
+}
+
+/** The next person at the form is the guardian, who has to give their own consents. */
+function clearAccountConsents() {
+  ['marketingConsent', 'smsConsent', 'privacyConsent', 'termsConsent'].forEach((id) => {
+    const box = document.getElementById(id);
+    if (!box?.checked) return;
+    box.checked = false;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function memberInitials(person) {
+  const first = String(person?.firstName || '').trim();
+  const last = String(person?.lastName || '').trim();
+  const letters = `${first.charAt(0)}${last.charAt(0)}`.toUpperCase();
+  return letters || '?';
+}
+
+function subscriptionCoversMember(subscription, memberId) {
+  if (memberId == null) return false;
+  const users = Array.isArray(subscription?.users) ? subscription.users : [];
+  if (users.some((user) => user?.id != null && String(user.id) === String(memberId))) return true;
+  const payerId = subscription?.payer?.id;
+  return payerId != null && String(payerId) === String(memberId);
+}
+
+function catalogProduct(productRef) {
+  if (!productRef) return null;
+  if (productRef.id == null) return productRef;
+  return accessProductPools().find((product) => String(product?.id) === String(productRef.id)) || productRef;
+}
+
+function isTrialPassProduct(product) {
+  if (!product) return false;
+  if (has15DayPassLabel(product)) return true;
+  const name = String(product.name || '');
+  return /15\s*-?\s*(dag|day)|pr[øo]veperiode|free\s*trial|freetrial/i.test(name);
+}
+
+const MEMBERSHIP_UNKNOWN = 'membership-unknown';
+
+function subscriptionIsTerminated(subscription) {
+  const statuses = Array.isArray(subscription?.statuses) ? subscription.statuses : [];
+  return statuses.some((status) => String(status?.code || status || '').toUpperCase() === 'TERMINATED');
+}
+
+function memberBlockMessage(blocking) {
+  if (blocking === MEMBERSHIP_UNKNOWN) {
+    return t('form.member.membershipUnknown', 'Medlemskab kunne ikke tjekkes');
+  }
+  return t('form.member.alreadyHas', 'Har allerede {product}').replaceAll('{product}', blocking);
+}
+
+function memberBlockingMembership(person) {
+  if (!person || person.id == null) return null;
+  if (Number(person.id) === PENDING_MEMBER_ID) return null;
+  if (state.payerSubscriptionsKnown === false) {
+    return person.createdThisSession === true ? null : MEMBERSHIP_UNKNOWN;
+  }
+  const subscriptions = Array.isArray(state.payerSubscriptions) ? state.payerSubscriptions : [];
+  for (const subscription of subscriptions) {
+    if (subscriptionIsTerminated(subscription)) continue;
+    if (!subscriptionCoversMember(subscription, person.id)) continue;
+    const product = catalogProduct(subscription.subscriptionProduct);
+    if (!product || isTrialPassProduct(product)) continue;
+    const name = String(product.name || subscription.subscriptionProduct?.name || '').trim();
+    if (name) return name;
+  }
+  return null;
+}
+
+function renderExistingMembers(users) {
+  const list = document.getElementById('existingMemberList');
+  const addButton = document.getElementById('addAnotherMember');
+  const cancelAdd = document.getElementById('cancelAddMember');
+  if (!list) return;
+  const previous = new Map((state.existingMembers || []).map((person) => [String(person.id), person]));
+  const people = (Array.isArray(users) ? users : []).filter((person) => {
+    return person && person.id != null && String(person.id) !== String(state.customerId);
+  }).map((person) => {
+    const prior = previous.get(String(person.id));
+    return {
+      id: person.id,
+      firstName: typeof person.firstName === 'string' ? person.firstName.trim() : (prior?.firstName || ''),
+      lastName: typeof person.lastName === 'string' ? person.lastName.trim() : (prior?.lastName || ''),
+      birthDate: normalizeBuyerBirthDate(person.birthDate) || prior?.birthDate || '',
+      createdThisSession: person.createdThisSession === true || prior?.createdThisSession === true,
+    };
+  });
+  previous.forEach((person) => {
+    if (!person?.createdThisSession) return;
+    if (people.some((item) => String(item.id) === String(person.id))) return;
+    people.push(person);
+  });
+  state.existingMembers = people;
+  state.existingMemberCount = people.length;
+  const picker = juniorPickerActive();
+  const draftStarted = memberDraftHasValue();
+  if (!people.length && picker && !draftStarted && state.existingMembersSettled) {
+    state.addingMember = true;
+  }
+  if (picker && state.pickedMemberId != null) {
+    const picked = people.find((person) => String(person.id) === String(state.pickedMemberId));
+    if (!picked || memberBlockingMembership(picked)) {
+      const blockedId = state.pickedMemberId;
+      state.pickedMemberId = null;
+      state.pickedMemberFirstName = null;
+      state.pickedMemberLastName = null;
+      state.memberBirthDate = null;
+      releaseOrderForMember(blockedId);
+      if (state.addingMember !== true) {
+        const birthField = document.getElementById('memberDateOfBirth');
+        if (birthField) birthField.value = '';
+      }
+    }
+  }
+  list.replaceChildren();
+  const currentId = currentMemberId();
+  people.forEach((person) => {
+    const blocking = memberBlockingMembership(person);
+    const selected = !blocking && currentId != null && String(person.id) === String(currentId) && state.addingMember !== true;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'existing-member-option';
+    if (blocking) button.classList.add('existing-member-has-membership');
+    if (selected) button.classList.add('selected');
+    button.disabled = Boolean(blocking);
+    button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    if (!blocking) button.dataset.action = 'pick-existing-member';
+    button.dataset.memberId = String(person.id);
+    if (person.birthDate) button.dataset.birthDate = person.birthDate;
+    if (person.firstName) button.dataset.firstName = person.firstName;
+    if (person.lastName) button.dataset.lastName = person.lastName;
+    const main = document.createElement('span');
+    main.className = 'existing-member-main';
+    const avatar = document.createElement('span');
+    avatar.className = 'existing-member-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = memberInitials(person);
+    const copy = document.createElement('span');
+    copy.className = 'existing-member-copy';
+    const name = document.createElement('span');
+    name.className = 'existing-member-name';
+    name.textContent = [person.firstName, person.lastName].filter(Boolean).join(' ').trim() || String(person.id);
+    copy.append(name);
+    const meta = document.createElement('span');
+    meta.className = 'existing-member-meta';
+    if (blocking) {
+      const hasMembership = document.createElement('span');
+      hasMembership.className = 'existing-member-age';
+      hasMembership.textContent = memberBlockMessage(blocking);
+      meta.append(hasMembership);
+    } else if (person.createdThisSession && person.birthDate) {
+      const age = ageInYears(person.birthDate, getTodayLocalDateString());
+      if (age != null && age >= 0 && age <= 120) {
+        const ageEl = document.createElement('span');
+        ageEl.className = 'existing-member-age';
+        ageEl.textContent = t('form.member.ageShort', '{age} år').replaceAll('{age}', String(age));
+        meta.append(ageEl);
+      }
+      const badge = document.createElement('span');
+      badge.className = 'existing-member-new';
+      badge.textContent = t('form.member.newBadge', 'Ny');
+      meta.append(badge);
+    } else {
+      const onAccount = document.createElement('span');
+      onAccount.className = 'existing-member-age';
+      onAccount.textContent = t('form.member.onAccount', 'Allerede på din konto');
+      meta.append(onAccount);
+    }
+    copy.append(meta);
+    main.append(avatar, copy);
+    const mark = document.createElement('span');
+    mark.className = 'existing-member-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    mark.textContent = selected ? '✓' : '';
+    button.append(main, mark);
+    list.append(button);
+  });
+  list.hidden = people.length === 0;
+  if (addButton) addButton.hidden = people.length === 0 || state.addingMember === true;
+  if (cancelAdd) cancelAdd.hidden = people.length === 0 || state.addingMember !== true;
+  syncMemberFieldVisibility();
+  refreshMemberSectionLabels();
+  refreshMemberCopy();
+}
+
+let existingMembersLoad = null;
+
+async function loadExistingMembers(payerId) {
+  if (!payerId || !isUserAuthenticated() || !juniorMemberFormVisible()) {
+    state.existingMembersLoadedFor = null;
+    renderExistingMembers([]);
+    return;
+  }
+  if (String(state.existingMembersLoadedFor) === String(payerId)) return;
+  if (existingMembersLoad && existingMembersLoad.payerId === String(payerId)) {
+    return existingMembersLoad.promise;
+  }
+  const promise = loadExistingMembersOnce(payerId);
+  existingMembersLoad = { payerId: String(payerId), promise };
+  try {
+    await promise;
+  } finally {
+    if (existingMembersLoad?.promise === promise) existingMembersLoad = null;
+  }
+}
+
+async function loadExistingMembersOnce(payerId) {
+  const usersUrl = buildApiUrl({
+    baseUrl: authAPI.baseUrl,
+    useProxy: authAPI.useProxy,
+    path: `/api/ver3/customers/${payerId}/subscriptions/users?forPayerSubscriptionsOnly=true`,
+  });
+  const subscriptionsUrl = buildApiUrl({
+    baseUrl: authAPI.baseUrl,
+    useProxy: authAPI.useProxy,
+    path: `/api/ver3/customers/${payerId}/subscriptions`,
+  });
+  try {
+    const users = await requestJson({ url: usersUrl, headers: bearerHeaders() });
+    let subscriptions = [];
+    let subscriptionsKnown = true;
+    try {
+      const listed = await requestJson({ url: subscriptionsUrl, headers: bearerHeaders() });
+      subscriptions = Array.isArray(listed) ? listed : [];
+    } catch (error) {
+      subscriptionsKnown = false;
+      devWarn('[member] Could not list payer subscriptions:', error);
+    }
+    state.payerSubscriptions = subscriptions;
+    state.payerSubscriptionsKnown = subscriptionsKnown;
+    state.existingMembersLoadedFor = payerId;
+    state.existingMembersSettled = true;
+    renderExistingMembers(users);
+  } catch (error) {
+    devWarn('[member] Could not list existing members:', error);
+    state.payerSubscriptions = [];
+    state.payerSubscriptionsKnown = false;
+    state.existingMembersSettled = true;
+    renderExistingMembers([]);
+  }
+}
+
+function pickExistingMember(memberId, birthDate, firstName, lastName) {
+  const person = (state.existingMembers || []).find((item) => String(item.id) === String(memberId));
+  if (memberBlockingMembership(person || { id: memberId })) return false;
+  clearSavedMemberCollapse();
+  state.pickedMemberId = Number(memberId);
+  state.pickedMemberFirstName = (person?.firstName || (typeof firstName === 'string' ? firstName : '')).trim();
+  state.pickedMemberLastName = (person?.lastName || (typeof lastName === 'string' ? lastName : '')).trim();
+  state.addingMember = false;
+  const birth = person?.birthDate || birthDate || '';
+  state.memberBirthDate = birth || null;
+  const field = document.getElementById('memberDateOfBirth');
+  if (field) field.value = birth;
+  if (state.pickedMemberId === PENDING_MEMBER_ID) {
+    // The child is created from the form fields, so drop edits that were cancelled.
+    const first = document.getElementById('memberFirstName');
+    const last = document.getElementById('memberLastName');
+    if (first) first.value = state.pickedMemberFirstName;
+    if (last) last.value = state.pickedMemberLastName;
+  }
+  clearMemberFieldErrors();
+  renderExistingMembers(state.existingMembers);
+  refreshMemberCopy();
+  alignStoredOrderToPickedMember();
+  return true;
+}
+
+function addAnotherMember() {
+  clearSavedMemberCollapse();
+  state.memberPickBeforeAdd = state.pickedMemberId != null
+    ? {
+      id: state.pickedMemberId,
+      birthDate: state.memberBirthDate || '',
+      firstName: state.pickedMemberFirstName || '',
+      lastName: state.pickedMemberLastName || '',
+    }
+    : null;
+  state.pickedMemberId = null;
+  state.pickedMemberFirstName = null;
+  state.pickedMemberLastName = null;
+  state.memberBirthDate = null;
+  state.addingMember = true;
+  const pending = pendingNewMember();
+  Object.entries({
+    memberFirstName: pending?.firstName,
+    memberLastName: pending?.lastName,
+    memberDateOfBirth: pending?.birthDate,
+    memberEmail: '',
+  }).forEach(([id, value]) => {
+    const field = document.getElementById(id);
+    if (field) field.value = value || '';
+  });
+  clearMemberFieldErrors();
+  renderExistingMembers(state.existingMembers);
+  refreshMemberCopy();
+  document.getElementById('memberFirstName')?.focus();
+}
+
+function clearMemberFields() {
+  ['memberFirstName', 'memberLastName', 'memberDateOfBirth', 'memberEmail'].forEach((id) => {
+    const field = document.getElementById(id);
+    if (field) field.value = '';
+  });
+}
+
+function cancelAddMember() {
+  const restore = state.memberPickBeforeAdd;
+  state.memberPickBeforeAdd = null;
+  state.addingMember = false;
+  clearMemberFieldErrors();
+  if (restore?.id != null && pickExistingMember(restore.id, restore.birthDate || '', restore.firstName || '', restore.lastName || '')) {
+    return;
+  }
+  // Typed values would keep the form open.
+  clearMemberFields();
+  if (!(state.existingMembers || []).length) state.addingMember = true;
+  renderExistingMembers(state.existingMembers);
+  refreshMemberCopy();
+}
+
+function rememberCreatedMember(memberId, draft) {
+  const people = Array.isArray(state.existingMembers) ? state.existingMembers.slice() : [];
+  const index = people.findIndex((person) => String(person.id) === String(memberId));
+  const next = {
+    id: memberId,
+    firstName: draft.firstName,
+    lastName: draft.lastName,
+    birthDate: normalizeBuyerBirthDate(draft.birthDate) || '',
+    createdThisSession: true,
+  };
+  if (index >= 0) people[index] = { ...people[index], ...next };
+  else people.push(next);
+  state.existingMembers = people;
+  return people;
+}
+
+async function addChildFromForm() {
+  const button = document.getElementById('addChildButton');
+  if (!button || button.dataset.saving === '1') return;
+  if (rejectInvalidMemberFields({ animate: true, toast: true, scroll: true })) return;
+  const draft = readMemberForm();
+  rememberCreatedMember(PENDING_MEMBER_ID, draft);
+  state.memberPickBeforeAdd = null;
+  state.addingMember = false;
+  pickExistingMember(PENDING_MEMBER_ID, draft.birthDate, draft.firstName, draft.lastName);
+}
+
+function editHandoffMember() {
+  hideCartNotice();
+  // A saved but not yet created person counts as picked, which keeps the fields hidden.
+  if (Number(state.pickedMemberId) === PENDING_MEMBER_ID) {
+    state.pickedMemberId = null;
+    state.pickedMemberFirstName = null;
+    state.pickedMemberLastName = null;
+    clearSavedMemberCollapse();
+  }
+  state.editingHandoffMember = true;
+  syncMemberFieldVisibility();
+  document.getElementById('memberFirstName')?.focus();
+}
+
+function editSavedMember() {
+  state.editingSavedMember = true;
+  hideMemberSavedMark();
+  syncMemberFieldVisibility();
+  refreshMemberCopy();
+  document.getElementById('memberFirstName')?.focus();
+}
+
+function beginGuardianHandoff() {
+  const read = (id) => document.getElementById(id)?.value?.trim() || '';
+  const write = (id, value) => {
+    const field = document.getElementById(id);
+    if (field) field.value = value;
+  };
+  write('memberFirstName', read('firstName'));
+  write('memberLastName', read('lastName'));
+  write('memberDateOfBirth', read('dateOfBirth'));
+  write('memberEmail', read('email'));
+  write('email', '');
+  write('password', '');
+  write('firstName', '');
+  write('lastName', '');
+  write('dateOfBirth', '');
+  write('phoneNumber', '');
+  clearAccountConsents();
+  clearGuardianDeclaration();
+  state.guardianHandoffActive = true;
+  state.editingHandoffMember = false;
+  state.pickedMemberId = null;
+  state.pickedMemberFirstName = null;
+  state.pickedMemberLastName = null;
+  clearSavedMemberCollapse();
+  updateMemberFormVisibility();
+  const message = t('form.guardian.prompt', 'Udfyld værgens oplysninger. Medlemskabet gælder den unge.');
+  showSaveAccountMessage(message, 'info');
+  showToast(message, 'info');
+  document.getElementById('firstName')?.focus();
+}
+
+function membershipDateAgeMessage(error) {
+  const payloads = [];
+  if (error?.payload != null) payloads.push(error.payload);
+  if (error?.originalError != null) payloads.push(error.originalError);
+  if (typeof error?.message === 'string') {
+    const match = error.message.match(/\{[\s\S]*\}/);
+    if (match) {
+      try { payloads.push(JSON.parse(match[0])); } catch (_) { /* not json */ }
+    }
+  }
+  for (const payload of payloads) {
+    let body = payload;
+    if (typeof body === 'string') {
+      try { body = JSON.parse(body); } catch (_) { body = null; }
+    }
+    if (!body || typeof body !== 'object') continue;
+    const entries = [body, ...(Array.isArray(body.fieldErrors) ? body.fieldErrors : [])];
+    for (const entry of entries) {
+      const code = String(entry?.errorCode || '').toUpperCase();
+      if (code === 'DATE_AGE_TOO_YOUNG') {
+        const age = entry.minAge ?? body.minAge;
+        const template = t('form.member.ageTooYoung', 'Alderen skal være mindst {age} år.');
+        return age != null ? template.replace('{age}', String(age)) : template.replace(' {age}', '').replace('{age}', '');
+      }
+      if (code === 'DATE_AGE_TOO_OLD') {
+        const age = entry.maxAge ?? body.maxAge;
+        const template = t('form.member.ageTooOld', 'Alderen må højst være {age} år.');
+        return age != null ? template.replace('{age}', String(age)) : template.replace(' {age}', '').replace('{age}', '');
+      }
+    }
+  }
+  return null;
+}
+
+function logOtherPayerOrder(stage, order) {
+  if (!order || state.orderIsOtherPayer !== true) return;
+  const item = order.subscriptionItems?.[0];
+  originalConsoleLog('[other-payer]', stage, {
+    buySubscriptionForOtherUser: order.buySubscriptionForOtherUser === true,
+    subscriptionUser: order.subscriptionUser?.id ?? order.subscriptionUser ?? null,
+    customerId: order.customer?.id ?? order.customer ?? null,
+    subscriber: item?.subscriber?.id ?? item?.subscriber ?? null,
+    birthDate: item?.birthDate ?? null,
+  });
+}
+
+function setSubmitButtonLabel(button, action, key, fallback) {
+  button.dataset.action = action;
+  button.setAttribute('data-i18n-key', key);
+  button.classList.add('save-account-btn');
+  button.classList.remove('checkout-btn');
+  if (!button.dataset.saving) {
+    button.disabled = false;
+    const label = t(key);
+    button.textContent = label && label !== key ? label : fallback;
+  }
+}
+
+function restoreProfileSubmitButton(button) {
+  setSubmitButtonLabel(button, 'save-account', 'form.saveAccount', 'Opret profil');
+  button.classList.remove('valid');
+}
+
+function setMemberSaveButton(button) {
+  setSubmitButtonLabel(button, 'save-member', 'form.member.save', 'Gem');
+}
+
+async function handleSaveMember() {
+  const button = document.getElementById('saveAccountButton');
+  if (!button || button.dataset.saving === '1') return;
+  if (juniorPickerActive() && state.addingMember === true) return;
+  if (rejectInvalidMemberFields({ animate: true, toast: true, scroll: true })) return;
+  button.dataset.saving = '1';
+  button.disabled = true;
+  const saving = t('form.member.saving');
+  button.textContent = saving && saving !== 'form.member.saving' ? saving : 'Gemmer...';
+  try {
+    const deferCreate = Number(state.pickedMemberId) === PENDING_MEMBER_ID
+      || (state.pickedMemberId == null && state.guardianHandoffActive === true);
+    if (deferCreate) {
+      if (state.pickedMemberId == null) {
+        rememberCreatedMember(PENDING_MEMBER_ID, readMemberForm());
+        state.pickedMemberId = PENDING_MEMBER_ID;
+      }
+      state.savedMemberCollapsed = true;
+      state.editingSavedMember = false;
+      state.editingHandoffMember = false;
+      state.addingMember = false;
+      renderExistingMembers(state.existingMembers);
+    } else {
+      const wasNew = state.pickedMemberId == null;
+      const draft = readMemberForm();
+      const memberId = await ensureMemberCustomer();
+      if (memberId) {
+        if (wasNew) rememberCreatedMember(memberId, draft);
+        state.savedMemberCollapsed = true;
+        state.editingSavedMember = false;
+        renderExistingMembers(state.existingMembers);
+      }
+    }
+  } catch (error) {
+    const ageMessage = membershipDateAgeMessage(error);
+    notifyMemberBlock(ageMessage || t('form.member.createFailed', 'Barnet kunne ikke oprettes. Prøv igen.'));
+  } finally {
+    delete button.dataset.saving;
+    button.disabled = false;
+    refreshMemberCopy();
+    if (savedMemberIsCollapsed()) showMemberSavedMark();
+  }
+}
+
+function placeJuniorFormSubmit(show) {
+  const juniorActions = document.getElementById('juniorFormActions');
+  const home = document.getElementById('saveAccountActions');
+  const button = document.getElementById('saveAccountButton');
+  const message = document.getElementById('saveAccountMessage');
+  if (!juniorActions || !home || !button || !message) return;
+
+  if (show && !createSectionIsVisible()) {
+    juniorActions.append(button, message);
+    home.hidden = true;
+    setMemberSaveButton(button);
+    return;
+  }
+
+  home.hidden = false;
+  if (button.parentElement !== home) home.append(button, message);
+  restoreProfileSubmitButton(button);
+}
+
+function juniorMemberFormVisible() {
+  if (selectedJuniorStatus() !== 'junior') return false;
+  if (!isUserAuthenticated() || state.customerId == null) return false;
+  const route = routeCurrentMembership();
+  return !(route?.action === 'block' && route.reason === 'buyer_under_18');
+}
+
+function kidFormFocusTarget() {
+  const fields = document.getElementById('memberNewFields');
+  if (fields && !fields.hidden) return document.getElementById('memberFirstName');
+  const list = document.getElementById('existingMemberList');
+  const option = list && !list.hidden
+    ? list.querySelector('.existing-member-option:not([disabled])')
+    : null;
+  if (option) return option;
+  const add = document.getElementById('addAnotherMember');
+  if (add && !add.hidden) return add;
+  return null;
+}
+
+async function focusActiveKidField() {
+  const focusBefore = document.activeElement;
+  if (state.customerId != null) {
+    try {
+      await loadExistingMembers(state.customerId);
+    } catch (_) {}
+  }
+  if (!juniorMemberFormVisible()) return;
+  const stillThere = !document.activeElement
+    || document.activeElement === focusBefore
+    || document.activeElement === document.body;
+  if (!stillThere) return;
+  const target = kidFormFocusTarget();
+  if (!target || target.disabled) return;
+  requestAnimationFrame(() => {
+    target.scrollIntoView({ block: 'center' });
+    target.focus({ preventScroll: true });
+  });
+}
+
+function updateMemberFormVisibility() {
+  const kind = productKind(resolveSelectedAccessProduct());
+  if (state.guardianHandoffActive && (kind !== 'studentYouth' || !isGuardianFlowPlan()) && resolveSelectedAccessProduct()) {
+    clearStoredJuniorMember();
+  }
+  const form = DOM.parentGuardianForm || document.getElementById('parentGuardianForm');
+  const showJunior = juniorMemberFormVisible();
+  const awaitingPayer = juniorAwaitingPayer();
+  const show = showJunior || awaitingPayer || state.guardianHandoffActive === true;
+  const wasHidden = !form || form.hidden || form.style.display === 'none';
+  const wasAwaiting = Boolean(form?.classList.contains('is-awaiting-payer'));
+  placeMemberForm(show, awaitingPayer);
+  if (form) {
+    form.hidden = !show;
+    form.style.display = show ? 'block' : 'none';
+    setMemberAwaitingPayer(form, awaitingPayer);
+    if (show && wasHidden && !awaitingPayer) {
+      form.classList.add('is-revealed');
+      form.addEventListener('animationend', () => form.classList.remove('is-revealed'), { once: true });
+      if (!showJunior) form.scrollIntoView({ block: 'nearest' });
+    }
+    if (showJunior && (wasAwaiting || wasHidden)) {
+      void focusActiveKidField();
+    }
+  }
+  const loginFirst = document.getElementById('juniorLoginFirst');
+  if (loginFirst) loginFirst.hidden = !awaitingPayer || Boolean(show);
+  const showActive = showJunior || state.guardianHandoffActive === true;
+  const emailGroup = document.getElementById('memberEmailGroup');
+  const emailField = document.getElementById('memberEmail');
+  if (emailGroup) emailGroup.hidden = state.guardianHandoffActive !== true;
+  if (emailField) emailField.required = state.guardianHandoffActive === true;
+  placeJuniorFormSubmit(showActive);
+  setJuniorRoleLabels(showActive);
+  if (selectedJuniorStatus() === 'other' && state.guardianHandoffActive !== true) {
+    clearStoredJuniorMember();
+  }
+  if (showJunior && isUserAuthenticated() && state.customerId) {
+    void loadExistingMembers(state.customerId);
+  } else if (!showJunior) {
+    // The list is emptied, so the next login has to fetch it again.
+    state.existingMembersLoadedFor = null;
+    renderExistingMembers([]);
+  }
+  setupMemberFormUx();
+  refreshMemberCopy();
+  recordStudentYouthProductIds();
+}
+
+function setJuniorRoleLabels(show) {
+  const handoff = state.guardianHandoffActive === true;
+  const payerFirst = juniorAwaitingPayer() && createSectionIsVisible() && !handoff;
+  const bothVisible = Boolean(show && createSectionIsVisible());
+  const buyerRole = document.getElementById('buyerRole');
+  const profileTitle = document.getElementById('createProfileTitle');
+  if (buyerRole) buyerRole.hidden = !(bothVisible || payerFirst);
+  if (profileTitle) profileTitle.hidden = bothVisible || payerFirst;
+  const title = document.querySelector('#buyerRole .profile-role-title');
+  const hint = document.querySelector('#buyerRole .profile-role-hint');
+  if (title) {
+    const key = payerFirst ? 'form.payer.title' : (handoff ? 'form.guardian.title' : 'form.buyerRole.title');
+    title.setAttribute('data-i18n-key', key);
+    title.textContent = t(key);
+  }
+  if (hint) {
+    const key = payerFirst ? 'form.payer.hint' : (handoff ? 'form.guardian.hint' : 'form.buyerRole.hint');
+    hint.setAttribute('data-i18n-key', key);
+    hint.textContent = t(key);
+  }
+  const loginHint = document.getElementById('loginPayerHint');
+  const loginSection = document.querySelector('[data-auth-section="login"]');
+  const loginVisible = Boolean(loginSection && loginSection.style.display !== 'none' && !isUserAuthenticated());
+  if (loginHint) loginHint.hidden = !(juniorAwaitingPayer() && loginVisible);
+  const saveButton = document.getElementById('saveAccountButton');
+  if (saveButton && saveButton.dataset.action !== 'save-member' && saveButton.dataset.saving !== '1') {
+    const key = payerFirst ? 'form.payer.save' : 'form.saveAccount';
+    saveButton.setAttribute('data-i18n-key', key);
+    saveButton.textContent = t(key);
+  }
+}
+
+/** A child's birth date in the payer form: 'child' (under 16), 'youth' (16-17) or null. */
+function payerAgeProblem() {
+  if (!juniorAwaitingPayer() || !createSectionIsVisible()) return null;
+  const birth = normalizeBuyerBirthDate(document.getElementById('dateOfBirth')?.value || '');
+  const age = birth ? ageInYears(birth, getTodayLocalDateString()) : null;
+  if (age == null || age < 0 || age >= 18) return null;
+  return age < 16 ? 'child' : 'youth';
+}
+
+function updatePayerAgeNotice() {
+  const notice = document.getElementById('payerAgeNotice');
+  if (!notice) return;
+  const problem = payerAgeProblem();
+  notice.hidden = !problem;
+  if (!problem) return;
+  document.getElementById('payerAgeTitle').textContent = t(`form.payerAge.${problem}Title`);
+  document.getElementById('payerAgeText').textContent = t(`form.payerAge.${problem}Text`);
+  const button = document.getElementById('payerAgeButton');
+  button.dataset.action = problem === 'child' ? 'move-payer-to-child' : 'switch-to-youth';
+  button.textContent = t(problem === 'child' ? 'form.payerAge.childButton' : 'form.membershipAge.switchToYouth');
+}
+
+function focusPayerAgeNotice() {
+  const message = document.getElementById('saveAccountMessage');
+  if (message) message.style.display = 'none';
+  document.getElementById('payerAgeNotice')?.scrollIntoView({ block: 'center' });
+  document.getElementById('payerAgeButton')?.focus({ preventScroll: true });
+}
+
+/** The child's details were typed in the payer form. Move them; address, contact and password stay. */
+function movePayerDetailsToChild() {
+  [['firstName', 'memberFirstName'], ['lastName', 'memberLastName'], ['dateOfBirth', 'memberDateOfBirth']]
+    .forEach(([from, to]) => {
+      const source = document.getElementById(from);
+      const target = document.getElementById(to);
+      if (!source || !target) return;
+      target.value = source.value.trim();
+      source.value = '';
+    });
+  clearAccountConsents();
+  // Opens the new-child form, already filled in, once the payer is logged in.
+  state.addingMember = true;
+  updateMemberFormVisibility();
+  checkSaveAccountButtonState();
+  showToast(t('form.payerAge.moved'), 'info');
+  document.getElementById('firstName')?.focus();
+}
+
+/** Student & Youth is for ages 16-20, or older with a student ID. */
+function studentDeclarationRequired() {
+  if (!isGuardianFlowPlan()) return false;
+  if (routeCurrentMembership()?.action !== 'student_id_required') return false;
+  // A half-typed birth year reads as an age in the hundreds.
+  const birth = isBuyerFormHidden()
+    ? loggedInBuyerBirthDate()
+    : normalizeBuyerBirthDate(document.getElementById('dateOfBirth')?.value || '');
+  return ageInYears(birth, getTodayLocalDateString()) <= 120;
+}
+
+function studentDeclarationMissing() {
+  return studentDeclarationRequired() && !document.getElementById('studentDeclaration')?.checked;
+}
+
+/** Never stored: every purchase needs a fresh confirmation. */
+function syncStudentDeclaration() {
+  const box = document.getElementById('studentDeclaration');
+  const row = document.getElementById('studentDeclarationRow');
+  const text = document.getElementById('studentDeclarationText');
+  if (!box || !row || !text) return;
+  const required = studentDeclarationRequired();
+  if (!required) box.checked = false;
+  row.hidden = !required;
+  box.required = required;
+  text.textContent = t('form.student.declaration');
+}
+
+function membershipAgeMessage(reason) {
+  const fallback = MEMBERSHIP_AGE_FALLBACKS[reason] || MEMBERSHIP_AGE_FALLBACKS.invalid;
+  return t(`form.membershipAge.${reason}`, fallback);
+}
+
+/**
+ * Returns true when the caller must stop before create and before payment.
+ * Runs only for memberships, see isGuardianFlowPlan().
+ */
+function blockMembershipAgeGate(surface) {
+  if (!isGuardianFlowPlan()) return false;
+
+  const route = routeCurrentMembership();
+  // student_id_required is handled by the checkbox in the cart, see validateForm.
+  if (!route || ['continue', 'junior_member_form', 'student_id_required'].includes(route.action)) {
+    return false;
+  }
+
+  if (route.action === 'guardian_handoff') {
+    const consentAge = Number(state.ageAvoidParentalConsent);
+    if (Number.isFinite(consentAge) && consentAge >= 18 && !isUserAuthenticated()) {
+      beginGuardianHandoff();
+      return true;
+    }
+  }
+
+  if (surface === 'saveAccount' && payerAgeProblem()) {
+    updatePayerAgeNotice();
+    focusPayerAgeNotice();
+    return true;
+  }
+
+  const reason = route.action === 'guardian_handoff' ? 'buyer_under_18' : (route.reason || 'invalid');
+  const message = membershipAgeMessage(reason);
+  const offer = { choose_junior: 'junior', choose_student_youth: 'studentYouth' }[reason] || null;
+
+  // Logged in, the create form and its message are hidden. Another plan would not help:
+  // someone aged 18 or over has to buy it.
+  if (isUserAuthenticated() && (offer || reason === 'buyer_under_18')) {
+    const age = ageInYears(loggedInBuyerBirthDate(), getTodayLocalDateString());
+    showCartNotice(t(age != null && age < 16
+      ? 'form.membershipAge.loggedInUnder18'
+      : 'form.membershipAge.loggedInYouth'));
+    setCheckoutLoadingState(false);
+    state.checkoutInProgress = false;
+    updateFAQVisibility();
+    return true;
+  }
+
+  if (surface === 'saveAccount' || offer) {
+    showSaveAccountMessage(message, 'error');
+    setPlanSwitchOffer(offer);
+    showToast(message, 'error');
+    if (surface !== 'saveAccount') {
+      setCheckoutLoadingState(false);
+      state.checkoutInProgress = false;
+      updateFAQVisibility();
+      document.getElementById('saveAccountMessage')?.scrollIntoView({ block: 'nearest' });
+    }
+    return true;
+  }
+
+  showToast(message, 'error');
+  setCheckoutLoadingState(false);
+  state.checkoutInProgress = false;
+  updateFAQVisibility();
+  return true;
+}
+
+function planFromPool(products, category, kind) {
+  // Stay on Single Gym when switching from Single Gym, and off it otherwise.
+  const isSingleGym = (item) => /single\s*gym/i.test(String(item?.name || ''));
+  const wantSingleGym = isSingleGym(resolveSelectedAccessProduct());
+  const matches = (products || []).filter((item) => item && productKind(item) === kind);
+  const product = matches.find((item) => isSingleGym(item) === wantSingleGym) || matches[0];
+  if (!product || product.id == null) return null;
+  return { product, category, planId: `${category}-${product.id}` };
+}
+
+function findSwitchTarget(kind) {
+  const onCampaign = typeof state.membershipPlanId === 'string' && state.membershipPlanId.startsWith('campaign-');
+  const pools = onCampaign
+    ? [['campaign', state.campaignSubscriptions], ['membership', state.subscriptions]]
+    : [['membership', state.subscriptions], ['campaign', state.campaignSubscriptions]];
+  for (const [category, products] of pools) {
+    const target = planFromPool(products, category, kind);
+    if (target) return target;
+  }
+  return null;
+}
+
+function switchMembershipKind(kind) {
+  const target = findSwitchTarget(kind);
+  if (!target) {
+    showToast(t(kind === 'junior' ? 'form.membershipAge.juniorUnavailable' : 'form.membershipAge.youthUnavailable'), 'error');
+    return;
+  }
+  if (String(state.membershipPlanId) === target.planId) return;
+
+  document.querySelectorAll('.plan-card').forEach((card) => {
+    card.classList.remove('selected', 'has-quantity', 'disabled');
+    const panel = card.querySelector('.quantity-panel');
+    if (panel) {
+      panel.classList.remove('show');
+      panel.style.display = 'none';
+    }
+  });
+  const card = document.querySelector(`.plan-card[data-plan="${target.planId}"]`);
+  if (card) card.classList.add('selected');
+
+  const previousProductId = state.selectedProductId;
+  const previousPlanId = state.membershipPlanId;
+  state.membershipPlanId = target.planId;
+  state.selectedProductId = target.product.id;
+  state.selectedProductType = 'membership';
+  state.valueCardQuantities?.clear();
+
+  if ((previousProductId && String(previousProductId) !== String(target.product.id)) || (previousPlanId && previousPlanId !== target.planId)) {
+    resetOrderStateForProductChange(`${kind}-switch`);
+  }
+  updateMemberFormVisibility();
+  updateCartSummary();
+  updateCheckoutButton();
+  if (state.currentStep === 4) updatePaymentOverview();
+  if (target.product.id) loadSubscriptionAdditions(target.product.id);
+  trackSelectItemEvent({
+    product: target.product,
+    productId: target.product.id,
+    category: target.category,
+    type: 'membership',
+    card,
+  });
+
+  if (!blockMembershipAgeGate('saveAccount')) {
+    const messageDiv = document.getElementById('saveAccountMessage');
+    if (messageDiv) messageDiv.style.display = 'none';
+    setPlanSwitchOffer(null);
+  }
+}
+
 /**
  * Best-effort parse of amount still owed on an order (amount/currency shape varies by endpoint).
  */
@@ -22099,6 +24812,37 @@ async function finalizePreliminaryZeroBalanceOrder(orderId, context = 'checkout-
   }
 }
 
+function orderEchoesOtherPayer(order) {
+  const sources = [order, order?.data, order?.order].filter((item) => item && typeof item === 'object');
+  return sources.some((item) => item.buySubscriptionForOtherUser === true);
+}
+
+async function retargetStoredOrder(memberId, memberKeyValue) {
+  if (!state.orderId || memberId == null || Number(memberId) === PENDING_MEMBER_ID) return false;
+  const orderId = state.orderId;
+  // The attached subscription names its own subscriber, which this update does not move.
+  // Callers start a new order when this returns false.
+  if (state.subscriptionAttachedOrderId === orderId) return false;
+  try {
+    const updated = await orderAPI.updateOrder(orderId, buildOrderIdentity({
+      payerId: Number(state.customerId),
+      businessUnit: state.selectedBusinessUnit,
+      memberId: Number(memberId),
+      forOther: true,
+    }));
+    if (String(state.orderId) !== String(orderId)) return false;
+    state.orderIsOtherPayer = true;
+    state.orderMemberKey = memberKeyValue;
+    state.subscriptionUserId = Number(memberId);
+    if (updated) state.fullOrder = updated;
+    persistOrderSnapshot(state.orderId);
+    return true;
+  } catch (error) {
+    devWarn('[checkout] Could not move the order to the selected child:', error);
+    return false;
+  }
+}
+
 // BRP refuses payment-link generation for orders whose subscription item was
 // priced for an earlier moment (prorated start-date pricing goes stale) — seen
 // as 403 INVALID_INPUT from /api/payment/generate-link when a pre-created order
@@ -22122,6 +24866,8 @@ function invalidateCheckoutOrder(reason = 'stale') {
   state.orderId = null;
   state.subscriptionAttachedOrderId = null;
   state.subscriptionItemId = null;
+  state.orderIsOtherPayer = null;
+  state.orderMemberKey = null;
   state.order = null;
   state.fullOrder = null;
   state.orderCreatedAt = null;
@@ -22137,12 +24883,46 @@ function invalidateCheckoutOrder(reason = 'stale') {
 }
 
 async function ensureOrderCreated(context = 'auto') {
+  const mode = otherPayerMode();
+  if (mode && !state.orderId && parkedMisalignedOrderId != null) {
+    state.orderId = parkedMisalignedOrderId;
+    parkedMisalignedOrderId = null;
+  }
   if (state.orderId && isCheckoutOrderStale()) {
     const ageMinutes = state.orderCreatedAt
       ? Math.round((Date.now() - state.orderCreatedAt) / 60000)
       : null;
     console.warn(`[checkout] Order ${state.orderId} is stale (${context}) - created ${state.orderCreatedDate || 'unknown date'}${ageMinutes != null ? `, ${ageMinutes} min ago` : ''} - creating a fresh order`);
     invalidateCheckoutOrder(`stale-${context}`);
+  }
+
+  if (mode) {
+    let memberId;
+    try {
+      memberId = await ensureMemberCustomer();
+    } catch (error) {
+      const ageMessage = membershipDateAgeMessage(error);
+      notifyMemberBlock(ageMessage || t('form.member.createFailed', 'Barnet kunne ikke oprettes. Prøv igen.'));
+      devWarn('[member] otheruser failed:', error);
+      return null;
+    }
+    if (!memberId) return null;
+    const key = currentMemberKey();
+    if (state.orderId && (state.orderIsOtherPayer !== true || state.orderMemberKey !== key)) {
+      const hadSubscription = state.subscriptionAttachedOrderId === state.orderId;
+      const moved = await retargetStoredOrder(memberId, key);
+      if (!moved) {
+        dropOrderForMemberChange();
+        state.subscriptionUserId = memberId;
+        state.orderMemberKey = key;
+        if (hadSubscription) {
+          showToast(t(
+            'form.member.orderRestarted',
+            'Ordren starter forfra, fordi barnet blev skiftet.',
+          ), 'info');
+        }
+      }
+    }
   }
 
   if (state.orderId) {
@@ -22166,23 +24946,71 @@ async function ensureOrderCreated(context = 'auto') {
     return null;
   }
 
-  const orderData = {
-    customer: Number(state.customerId),
-    businessUnit: state.selectedBusinessUnit,
-    source: 'join.boulders.dk',
-  };
+  const orderData = mode
+    ? buildOrderIdentity({
+        payerId: Number(state.customerId),
+        businessUnit: state.selectedBusinessUnit,
+        memberId: state.subscriptionUserId,
+        forOther: true,
+      })
+    : {
+        customer: Number(state.customerId),
+        businessUnit: state.selectedBusinessUnit,
+        source: 'join.boulders.dk',
+      };
+  const memberKeyAtCreate = mode ? currentMemberKey() : null;
 
   orderCreationPromise = (async () => {
     console.log(`[checkout] Creating order (context: ${context})...`);
     const order = await orderAPI.createOrder(orderData);
-    state.orderId = order.id || order.orderId;
+    const createdId = order.id || order.orderId || order.data?.id || order.data?.orderId;
+    state.orderId = createdId;
     state.orderCreatedAt = Date.now();
     state.orderCreatedDate = getTodayLocalDateString();
+    state.fullOrder = order;
+    if (mode && currentMemberKey() !== memberKeyAtCreate) {
+      state.orderIsOtherPayer = true;
+      state.orderMemberKey = memberKeyAtCreate;
+      state.subscriptionAttachedOrderId = null;
+      persistOrderSnapshot(createdId);
+      let liveId = null;
+      try {
+        liveId = await ensureMemberCustomer();
+      } catch (error) {
+        devWarn('[checkout] Could not finish the order for the selected child:', error);
+      }
+      const liveMemberId = liveId == null || liveId === '' ? NaN : Number(liveId);
+      const moved = Number.isFinite(liveMemberId) && liveMemberId !== PENDING_MEMBER_ID
+        ? await retargetStoredOrder(liveMemberId, currentMemberKey())
+        : false;
+      if (!moved) {
+        devWarn('[checkout] Member changed while the order was created:', createdId);
+        parkedMisalignedOrderId = createdId;
+        state.orderId = null;
+        state.fullOrder = null;
+        state.order = null;
+        state.subscriptionAttachedOrderId = null;
+        if (!state.memberCheckoutBlocked) state.orderAlignFailed = true;
+        return null;
+      }
+    }
+    if (mode) {
+      state.orderIsOtherPayer = true;
+      state.orderMemberKey = currentMemberKey();
+      state.otherPayerFlagEchoed = orderEchoesOtherPayer(order);
+      logOtherPayerOrder('create', order.data && !order.customer ? order.data : order);
+      if (state.otherPayerFlagEchoed !== true) {
+        originalConsoleLog('[other-payer] create response did not echo buySubscriptionForOtherUser');
+      }
+    } else {
+      state.orderIsOtherPayer = null;
+      state.orderMemberKey = null;
+    }
     state.subscriptionAttachedOrderId = null;
     
     // Store full order object for payment overview
     // Note: This order might not have subscriptionItems yet, but we'll update it later
-    state.fullOrder = order;
+    if (!state.fullOrder) state.fullOrder = order;
     
     // Update payment overview if we're on step 4
     if (state.currentStep === 4) {
@@ -22259,6 +25087,7 @@ async function ensureSubscriptionAttached(context = 'auto') {
     // Store full order for payment overview - this now has the correct price
     state.fullOrder = updatedOrder;
     state.order = updatedOrder; // Also update state.order for backward compatibility
+    logOtherPayerOrder('subscription', updatedOrder);
     
     // CRITICAL: Store subscription item ID for linking addons via additionTo
     const subscriptionItem = updatedOrder?.subscriptionItems?.[0];
@@ -22359,7 +25188,24 @@ function getRetryDelayFromError(error, defaultMs = 120000) {
   return defaultMs;
 }
 
+let checkoutStarting = false;
+/** Counts checkout clicks. A warning is only answered by a later click. */
+let checkoutClicks = 0;
+
+/** Several awaits run before checkoutInProgress is set, so a second click is stopped here. */
 async function handleCheckout() {
+  if (checkoutStarting) return;
+  checkoutStarting = true;
+  checkoutClicks += 1;
+  hideCartNotice();
+  try {
+    await runCheckout();
+  } finally {
+    checkoutStarting = false;
+  }
+}
+
+async function runCheckout() {
   // Prevent multiple simultaneous checkout attempts
   if (state.checkoutInProgress) {
     console.log('[checkout] Checkout already in progress, ignoring duplicate request');
@@ -22468,8 +25314,26 @@ async function handleCheckout() {
     }
   }
   
+  // Age gate before checkout is marked in progress, so a block never creates
+  // a customer, never calls ensureOrderCreated, and does not emit begin_checkout.
+  await loadBusinessUnitSignupSettings(state.selectedBusinessUnit);
+  await ensureBuyerBirthDate();
+  if (blockMembershipAgeGate('checkout')) {
+    return;
+  }
+
   // Mark checkout as in progress to prevent state resets
   state.checkoutInProgress = true;
+  capturePostHog('checkout_started', {
+    cart_value: state.totals.cartTotal,
+    currency: 'DKK',
+    product_type: state.selectedProductType,
+    has_discount: state.discountApplied,
+  });
+  posthogCheckoutLogger.info('checkout started', {
+    product_type: state.selectedProductType,
+    has_discount: state.discountApplied,
+  });
   
   // Hide FAQ section when checkout starts
   updateFAQVisibility();
@@ -22501,6 +25365,7 @@ async function handleCheckout() {
     // Step 1: Create or authenticate customer
     let customer = null;
     let customerId = state.customerId ?? null;
+    let loggedInBeforeCreate = false;
     
     // Check if user is already logged in
     const accessToken = typeof window.getAccessToken === 'function' ? window.getAccessToken() : null;
@@ -22631,6 +25496,7 @@ async function handleCheckout() {
         console.log('[checkout] Customer data prepared:', JSON.stringify(customerData, null, 2));
         // Pre-check: Don't create account if user is already logged in with this email
         const email = customerData.email?.toLowerCase().trim();
+        let skipCreate = false;
         if (email) {
           const authenticatedEmail = state.authenticatedEmail || 
             (typeof window.getTokenMetadata === 'function' && window.getTokenMetadata()?.email);
@@ -22641,16 +25507,68 @@ async function handleCheckout() {
             if (customerId) {
               state.customerId = String(customerId);
             }
-            // Skip account creation and proceed
-          } else {
+            skipCreate = true;
+          }
+        }
+
+        if (!skipCreate) {
+          const identityPassword = customerData.password;
+          const identity = await checkRegistrationIdentity(email, phoneCountryCode, phoneNumber);
+          let reusedAccount = false;
+
+          if (identity === 'phone_exists') {
+            showPhoneAlreadyRegistered('checkout');
+            stopCheckoutForIdentity();
+            return;
+          }
+
+          if (identity === 'email_exists') {
+            const reused = await reuseExistingAccount(email, identityPassword);
+            if (!reused.ok) {
+              if (isRegistrationLoginRateLimit(reused.error)) {
+                showRegistrationRateLimit(reused.error, 'checkout');
+              } else {
+                showDuplicateEmailLogin(email, 'checkout');
+              }
+              stopCheckoutForIdentity();
+              return;
+            }
+            reusedAccount = true;
+          } else if (identity !== 'create' && email && identityPassword) {
+            try {
+              const loginResponse = await authAPI.login(email, identityPassword, { saveTokens: true });
+              try {
+                await syncCustomerAfterLogin(loginResponse, email);
+              } catch (syncErr) {
+                devWarn('[checkout] Customer sync failed after identity login:', syncErr);
+              }
+              reusedAccount = true;
+            } catch (loginErr) {
+              // Also on 429: create refuses an email that is already registered.
+              devLog('[checkout] Identity login did not match; creating customer:', loginErr?.status || loginErr?.message);
+            }
+          }
+
+          if (reusedAccount) {
+            loggedInBeforeCreate = true;
+            customerId = state.customerId || getTokenMetadata()?.username || getTokenMetadata()?.userName;
+            if (customerId) state.customerId = String(customerId);
+            if (isGuardedLandingRoute()) {
+              const guard = await runLandingGuard('checkout-reuse');
+              if (guard.blocked) {
+                stopCheckoutForIdentity();
+                return;
+              }
+            }
+          } else if (email) {
             console.log('[checkout] Proceeding with account creation. Duplicate detection will be handled by API; on duplicate we try login and continue.');
             customer = await authAPI.createCustomer(customerData);
-            
+
             // Track this email as used
             rememberCreatedEmail(email);
+          } else {
+            customer = await authAPI.createCustomer(customerData);
           }
-        } else {
-          customer = await authAPI.createCustomer(customerData);
         }
         
         // Extract customer ID from response - API returns {success: true, data: {id: ...}}
@@ -22716,8 +25634,9 @@ async function handleCheckout() {
         const isTokenExpired = typeof window.isTokenExpired === 'function' ? window.isTokenExpired() : false;
         const hasValidTokens = existingAccessToken && existingRefreshToken && !isTokenExpired;
         
-        // If no tokens from customer creation, try to use existing tokens or login
-        if (!hasTokens && payload.customer?.email && payload.customer?.password) {
+        // If no tokens from customer creation, try to use existing tokens or login.
+        // Skip when the identity pre-check already logged in, so checkout does not login twice.
+        if (!hasTokens && !loggedInBeforeCreate && payload.customer?.email && payload.customer?.password) {
           if (hasValidTokens) {
             console.log('[checkout] Using existing valid authentication tokens (skipping login to avoid rate limits)');
             // Tokens already exist and are valid, no need to login again
@@ -22822,6 +25741,7 @@ async function handleCheckout() {
         }
         try {
           await ensureOrderCreated('profile-create');
+          if (stopCheckoutForMemberBlock()) return;
           await ensureSubscriptionAttached('profile-create');
         } catch (orderError) {
           console.warn('[checkout] Could not auto-attach membership after profile creation:', orderError);
@@ -22836,8 +25756,7 @@ async function handleCheckout() {
           const password = payload.customer?.password || customerData?.password;
           if (emailVal && password) {
             try {
-              await authAPI.login(emailVal, password, { saveTokens: true });
-              await syncAuthenticatedCustomerState();
+              await syncCustomerAfterLogin(await authAPI.login(emailVal, password, { saveTokens: true }), emailVal);
               customerId = state.customerId || getTokenMetadata()?.username || getTokenMetadata()?.userName;
               if (customerId) state.customerId = String(customerId);
               if (isGuardedLandingRoute()) {
@@ -22857,6 +25776,7 @@ async function handleCheckout() {
                 console.warn('[checkout] Could not save customer to sessionStorage:', e);
               }
               await ensureOrderCreated('profile-create');
+              if (stopCheckoutForMemberBlock()) return;
               await ensureSubscriptionAttached('profile-create');
               duplicateResolvedWithLogin = true;
             } catch (loginErr) {
@@ -22917,8 +25837,20 @@ async function handleCheckout() {
       console.log('[checkout] Ensuring order exists before adding items...');
       const ensuredOrderId = await ensureOrderCreated('checkout-flow');
       if (!ensuredOrderId) {
+        if (stopCheckoutForMemberBlock()) return;
+        if (state.orderAlignFailed) {
+          state.orderAlignFailed = false;
+          showToast(t(
+            'form.member.orderMoveFailed',
+            'Medlemskabet kunne ikke flyttes til det valgte barn. Prøv igen.',
+          ), 'error');
+          setCheckoutLoadingState(false);
+          state.checkoutInProgress = false;
+          return;
+        }
         throw new Error('Order ID missing after ensureOrderCreated');
       }
+      state.orderAlignFailed = false;
       state.orderId = ensuredOrderId;
       
       persistOrderSnapshot(state.orderId);
@@ -23517,7 +26449,7 @@ async function handleCheckout() {
                     {
                       subscriptionProduct: productId,
                       startDate: startDateStr,
-                      ...(state.customerId ? { subscriber: Number(state.customerId) } : {}),
+                      ...(subscriptionSubscriberId() ? { subscriber: subscriptionSubscriberId() } : {}),
                       ...(getSubscriberBirthDate() ? { birthDate: getSubscriberBirthDate() } : {}),
                     },
                     productId,
@@ -23724,6 +26656,14 @@ async function handleCheckout() {
           }
         } catch (error) {
           console.error('[checkout] Failed to add membership or generate payment link:', error);
+
+          const ageMessage = membershipDateAgeMessage(error);
+          if (ageMessage) {
+            showToast(ageMessage, 'error');
+            setCheckoutLoadingState(false);
+            state.checkoutInProgress = false;
+            return;
+          }
 
           // Check if this is a PRODUCT_NOT_ALLOWED error (campaign eligibility restriction)
           const isProductNotAllowed = error.isProductNotAllowed || 
@@ -25389,11 +28329,6 @@ function trackConfirmedPurchase({ order, orderId, storedOrder = null, storedCust
     return false;
   }
 
-  if (!window.GTM?.trackPurchase) {
-    devWarn('[GTM] purchase not tracked: GTM utilities not loaded');
-    return false;
-  }
-
   const purchaseItems = resolvePurchaseItems(order, storedOrder);
   if (!purchaseItems.length) {
     devWarn('[GTM] purchase not tracked: no items for order', orderId);
@@ -25406,6 +28341,24 @@ function trackConfirmedPurchase({ order, orderId, storedOrder = null, storedCust
   }
 
   const transactionId = resolvePurchaseTransactionId(order, orderId);
+  if (!posthogCapturedPurchaseOrderIds.has(String(orderId))) {
+    posthogCapturedPurchaseOrderIds.add(String(orderId));
+    capturePostHog('purchase_completed', {
+      purchase_value: purchaseValue,
+      currency: 'DKK',
+      item_count: purchaseItems.length,
+    });
+    posthogCheckoutLogger.info('checkout completed', {
+      purchase_value: purchaseValue,
+      currency: 'DKK',
+      item_count: purchaseItems.length,
+    });
+  }
+  if (!window.GTM?.trackPurchase) {
+    devWarn('[GTM] purchase not tracked: GTM utilities not loaded');
+    return false;
+  }
+
   const metadata = resolvePurchaseTrackingMetadata(order, storedOrder, storedCustomer, transactionId);
   const dualFire99kr = isFirstClimbPurchase(order, storedOrder);
   const dualFireFitness = !state.testMode && isFitnessPurchase(order, storedOrder);
@@ -25542,6 +28495,7 @@ async function loadOrderForConfirmation(orderId) {
       if (customerData) {
         storedCustomer = JSON.parse(customerData);
         state.customerId = storedCustomer.id;
+        restoreStoredMemberForPayer(storedCustomer.id);
         console.log('[Payment Return] Restored customer from sessionStorage:', storedCustomer);
       }
       if (orderData) {
@@ -28541,6 +31495,14 @@ function validateForm(animate = false) {
   let isValid = true;
   const errors = [];
   clearErrorStates();
+  if (selectedJuniorStatus() === 'junior' && !isUserAuthenticated()) {
+    const message = t(
+      'form.member.loginFirst',
+      'Log ind eller opret en konto for betaleren af medlemskabet.',
+    );
+    document.querySelector('#step-4 .info-form-section')?.scrollIntoView({ block: 'nearest' });
+    return { isValid: false, errors: [message], message };
+  }
   const skipPersonalValidation = isUserAuthenticated();
 
   if (!skipPersonalValidation) {
@@ -28561,21 +31523,32 @@ function validateForm(animate = false) {
     });
   }
 
-  if (!skipPersonalValidation && DOM.parentGuardianForm && DOM.parentGuardianForm.style.display !== 'none') {
-    PARENT_REQUIRED_FIELDS.forEach((fieldId) => {
-      const field = document.getElementById(fieldId);
-      if (!field) return;
-
-      const isEmpty = fieldId === 'parentCity'
-        ? !normalizeLookedUpCity(field.value)
-        : !field.value.trim();
-
-      if (isEmpty) {
-        isValid = false;
-        errors.push(`Missing parent/guardian field: ${fieldId}`);
-        highlightFieldError(fieldId, animate);
+  const memberForm = DOM.parentGuardianForm;
+  const memberFormVisible = memberForm && !memberForm.hidden && memberForm.style.display !== 'none';
+  const blockingMembership = memberFormVisible && state.pickedMemberId != null
+    ? memberBlockingMembership({ id: state.pickedMemberId })
+    : null;
+  if (memberFormVisible && juniorPickerActive() && blockingMembership) {
+    isValid = false;
+    const message = memberBlockMessage(blockingMembership);
+    errors.push(message);
+    if (animate) showToast(message, 'error');
+  } else if (memberFormVisible && juniorPickerActive() && state.addingMember !== true && state.pickedMemberId == null) {
+    isValid = false;
+    const message = t('form.member.pickWithoutMembership', 'Vælg et barn uden medlemskab, eller tilføj et nyt.');
+    errors.push(message);
+    if (animate) showToast(message, 'error');
+  } else if (memberFormVisible && state.pickedMemberId == null) {
+    const memberResult = validateMemberFields();
+    if (!memberResult.ok) {
+      isValid = false;
+      errors.push('Invalid member fields');
+      if (state.guardianHandoffActive && !state.editingHandoffMember) {
+        state.editingHandoffMember = true;
+        syncMemberFieldVisibility();
       }
-    });
+      applyMemberFieldErrors(memberResult.errors, { animate, toast: animate, scroll: animate });
+    }
   }
 
   // Re-cache consent elements in case they weren't found initially
@@ -28606,6 +31579,19 @@ function validateForm(animate = false) {
         }
       }
     }
+  }
+
+  if (studentDeclarationMissing()) {
+    isValid = false;
+    errors.push(t('form.student.declarationRequired'));
+    if (animate) document.querySelector('.consents-section')?.classList.add('error');
+  }
+
+  if (guardianDeclarationRequired() && !document.getElementById('guardianDeclaration')?.checked) {
+    const message = t('form.guardian.declarationRequired');
+    isValid = false;
+    errors.push(message);
+    if (animate) document.querySelector('.consents-section')?.classList.add('error');
   }
 
   if (!DOM.termsConsent?.checked) {
@@ -28657,12 +31643,22 @@ function validateForm(animate = false) {
 }
 
 function clearErrorStates() {
-  [...REQUIRED_FIELDS, ...PARENT_REQUIRED_FIELDS, ...CARD_FIELDS].forEach((fieldId) => {
+  [...REQUIRED_FIELDS, ...CARD_FIELDS, ...MEMBER_ERROR_FIELDS].forEach((fieldId) => {
     const field = document.getElementById(fieldId);
     const formGroup = field?.closest('.form-group');
     if (formGroup) {
       formGroup.classList.remove('error');
       formGroup.style.animation = ''; // Clear any animations
+    }
+    if (MEMBER_ERROR_FIELDS.includes(fieldId)) {
+      const errorNode = document.getElementById(`${fieldId}Error`);
+      if (errorNode) errorNode.textContent = '';
+      if (field) {
+        field.removeAttribute('aria-invalid');
+        const describedBy = memberDescribedBy(fieldId, false);
+        if (describedBy) field.setAttribute('aria-describedby', describedBy);
+        else field.removeAttribute('aria-describedby');
+      }
     }
   });
   
@@ -28722,7 +31718,8 @@ function applyFreeFlowCartUi() {
 
   const discountSection = document.querySelector('.discount-section');
   if (discountSection) {
-    discountSection.style.display = isFreeTrialSelected ? 'none' : '';
+    // Memberships do not use discount codes.
+    discountSection.style.display = isFreeTrialSelected || isGuardianFlowPlan() ? 'none' : '';
   }
 
   applyBlackWeekCartUi();
@@ -28818,6 +31815,7 @@ function updateCheckoutButton() {
     DOM.termsConsent = document.getElementById('termsConsent');
   }
   
+  syncStudentDeclaration();
   const isAuthenticated = isUserAuthenticated();
   
   // For logged-in users, privacy consent is assumed (they already have an account)
@@ -28840,7 +31838,9 @@ function updateCheckoutButton() {
   // Enable checkout if: privacy + terms accepted, AND (membership OR punch cards OR addons)
   // Payment method no longer required from UI - card is used by default
   const hasProduct = hasMembership || hasPunchCards || hasAddons;
-  DOM.checkoutBtn.disabled = !(privacyAccepted && termsAccepted && hasProduct);
+  const declarationAccepted = !guardianDeclarationRequired()
+    || document.getElementById('guardianDeclaration')?.checked === true;
+  DOM.checkoutBtn.disabled = !(privacyAccepted && termsAccepted && declarationAccepted && !studentDeclarationMissing() && hasProduct);
   const { isFreeTrialSelected, isZeroTotal, isFreeFlow } = applyFreeFlowCartUi();
   
   const consentsSection = document.querySelector('.consents-section');
@@ -29523,6 +32523,7 @@ function showStep(stepNumber) {
       if (state.orderId && state.fullOrder) {
         updatePaymentOverview();
       }
+      updateMemberFormVisibility();
     }, 100);
   } else {
     // When leaving step 2, reset main content margin
@@ -29536,7 +32537,6 @@ function showStep(stepNumber) {
   if (stepNumber === 4) {
     // Ensure countries are loaded (in case they weren't loaded on init)
     const countryCodeSelect = document.getElementById('countryCode');
-    const parentCountryCodeSelect = document.getElementById('parentCountryCode');
     if (countryCodeSelect && countryCodeSelect.options.length <= 1) {
       // Only one option (the default +45), so countries haven't been loaded yet
       const isDevelopment = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';

@@ -793,6 +793,7 @@
                 <div class="step-panel-content">
                     <p class="main-subtitle" data-i18n-key="step4.completePurchase">Complete your purchase</p>
                     <p class="secondary-subtitle" data-i18n-key="step4.loginPrompt">Log in to your existing account or create a new one.</p>
+                    <p class="junior-login-first" id="juniorLoginFirst" data-i18n-key="form.member.loginFirst" hidden>Log ind eller opret en konto for betaleren af medlemskabet.</p>
 
                     <!-- Black Week cart only: the cart in one line above the form on a phone, filled by applyBlackWeekCartUi(). The full cart stays below. -->
                     <button type="button" class="bw-mini-summary" data-bw-mini-summary data-action="edit-cart" hidden>
@@ -846,6 +847,7 @@
 
                                     <div data-login-form-container>
                                         <h3 class="info-section-title" data-i18n-key="form.login">LOG IN</h3>
+                                        <p class="profile-role-hint" id="loginPayerHint" data-i18n-key="form.payer.hint" hidden>Du skal være fyldt 18 år. Når kontoen er oprettet, eller du er logget ind, udfylder du barnets oplysninger.</p>
 
                                         <form class="login-form">
                                             <div class="form-group">
@@ -902,7 +904,14 @@
                                     <line x1="15" y1="12" x2="3" y2="12"></line>
                                 </svg>
                             </button>
-                            <h3 class="info-section-title" data-i18n-key="form.createProfile">CREATE PROFILE</h3>
+                            <h3 class="info-section-title" id="createProfileTitle" data-i18n-key="form.createProfile">CREATE PROFILE</h3>
+                            <div class="profile-role" id="buyerRole" hidden>
+                                <span class="profile-role-step" id="buyerRoleStep" aria-hidden="true">1</span>
+                                <div>
+                                    <h3 class="profile-role-title" data-i18n-key="form.buyerRole.title">Parent or guardian</h3>
+                                    <p class="profile-role-hint" data-i18n-key="form.buyerRole.hint">Your account. You must be 18, and you pay for the membership.</p>
+                                </div>
+                            </div>
                         <div class="buyer-section">
                             <div class="buyer-header">
                                 <h4 class="buyer-title" data-i18n-key="form.buyer">Buyer</h4>
@@ -928,6 +937,11 @@
                                  <div class="date-input-container">
                                      <input type="date" id="dateOfBirth" name="dateOfBirth" class="date-input" data-api-field="customer.dateOfBirth" required>
                                      
+                                 </div>
+                                 <div class="payer-age-notice" id="payerAgeNotice" role="status" hidden>
+                                     <p class="payer-age-title" id="payerAgeTitle"></p>
+                                     <p class="payer-age-text" id="payerAgeText"></p>
+                                     <button type="button" class="payer-age-button" id="payerAgeButton"></button>
                                  </div>
                              </div>
                              
@@ -1007,101 +1021,83 @@
                             </div>
                             
                             <!-- Save Account Button -->
-                            <div class="form-group">
-                                <button type="button" class="save-account-btn" data-action="save-account" data-i18n-key="form.saveAccount">
+                            <div class="form-group" id="saveAccountActions">
+                                <button type="button" class="save-account-btn" id="saveAccountButton" data-action="save-account" data-i18n-key="form.saveAccount">
                                     Save Account
                                 </button>
-                                <div class="save-account-message" id="saveAccountMessage" style="display: none;"></div>
+                                <div class="save-account-message" id="saveAccountMessage" style="display: none;">
+                                    <span id="saveAccountMessageText"></span>
+                                    <button type="button" id="switchToJuniorButton" class="switch-to-junior-button" data-action="switch-to-junior" data-i18n-key="form.membershipAge.switchToJunior" hidden>Skift til junior</button>
+                                </div>
                             </div>
                     </form>
-                        
-                        <!-- Parent/Guardian Registration Form -->
-                        <div class="parent-guardian-form" id="parentGuardianForm" style="display: none;">
-                            <h4 class="parent-form-title" data-i18n-key="form.parentGuardian">Parent/Guardian Information</h4>
-
-                            
-                            <!-- Same Address Toggle -->
-                            <div class="same-address-toggle">
-                                <label class="toggle-label">
-                                    <input type="checkbox" class="toggle-input" id="sameAddressToggle" data-api-field="guardian.sameAddressAsCustomer">
-                                    <span class="toggle-slider"></span>
-                                    <span data-i18n-key="form.sameAddress">Same address and contact information</span>
-                                </label>
-            </div>
-            
-                            <form class="registration-form">
-                                <div class="form-group">
-                                    <label for="parentFullName" data-i18n-key="form.parentFullName">First and last name*</label>
-                                    <input type="text" id="parentFullName" name="parentFullName" placeholder="" data-i18n-placeholder="form.parentFullName.placeholder" data-api-field="guardian.fullName" required>
-            </div>
-            
-                                <div class="form-group">
-                                    <label for="parentDateOfBirth" data-i18n-key="form.parentDateOfBirth">Date of birth*</label>
-                                    <div class="date-input-container">
-                                        <input type="date" id="parentDateOfBirth" name="parentDateOfBirth" class="date-input" data-api-field="guardian.dateOfBirth" required>
-                                       
-                                    </div>
+                    </div>
+                            </div>
+                            <div class="parent-guardian-form" id="parentGuardianForm" hidden style="display: none;">
+                                <div class="member-waiting" id="memberWaiting" hidden>
+                                    <p class="member-waiting-label" data-i18n-key="form.member.waiting">Venter på login.</p>
+                                    <p data-i18n-key="form.member.loginFirst">Log ind eller opret en konto for betaleren af medlemskabet.</p>
                                 </div>
-                                
-                                <div class="form-group">
-                                    <label for="parentStreetAddress" data-i18n-key="form.parentStreetAddress">Street and house number*</label>
-                                    <input type="text" id="parentStreetAddress" name="parentStreetAddress" placeholder="" data-i18n-placeholder="form.parentStreetAddress.placeholder" data-api-field="guardian.address.street" required>
-                                </div>
-                                
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label for="parentPostalCode" data-i18n-key="form.parentPostalCode">Postal code*</label>
-                                        <input type="text" id="parentPostalCode" name="parentPostalCode" placeholder="" data-i18n-placeholder="form.parentPostalCode.placeholder" data-api-field="guardian.address.postalCode" required>
-                                    </div>
-                                    
-                                    <div class="form-group">
-                                        <label for="parentCity" data-i18n-key="form.parentCity">City</label>
-                                        <input type="text" id="parentCity" name="parentCity" placeholder="" data-i18n-placeholder="form.parentCity.placeholder" data-api-field="guardian.address.city" readonly>
-                                    </div>
-                                </div>
-                                
-                                <div class="form-group">
-                                    <label for="parentEmail" data-i18n-key="form.parentEmail">E-mail*</label>
-                                    <input type="email" id="parentEmail" name="parentEmail" placeholder="" data-i18n-placeholder="form.parentEmail.placeholder" data-api-field="guardian.email" required>
-                                </div>
-                                
-                                <div class="form-row">
-                                    <div class="form-group phone-country">
-                                        <div class="country-selector">
-                                            <span class="flag-icon">🇩🇰</span>
-                                            <select id="parentCountryCode" name="parentCountryCode" data-api-field="guardian.phone.countryCode" required>
-                                                <option value="+45">Denmark +45</option>
-                                            </select>
-                                            <span class="dropdown-arrow">▼</span>
+                                <div class="profile-role">
+                                    <span class="profile-role-step" id="memberRoleStep" aria-hidden="true" hidden>1</span>
+                                    <div class="member-current">
+                                        <p class="member-section-label" id="memberProductEyebrow" data-i18n-key="form.member.productJunior" hidden>Junior</p>
+                                        <p class="member-section-label" id="memberCurrentLabel" data-member-copy hidden>På dette medlemskab</p>
+                                        <div class="member-title-row">
+                                            <h4 class="parent-form-title" id="memberFormTitle" data-member-copy data-i18n-key="form.member.title">Who is this membership for?</h4>
+                                            <span class="member-saved-mark" id="memberSavedMark" data-i18n-key="form.member.savedMark" hidden>Gemt</span>
+                                        </div>
+                                        <p class="profile-role-hint" id="memberFormHint" data-member-copy data-i18n-key="form.member.roleHint">The membership is for the child.</p>
+                                        <p class="profile-role-hint" id="memberOnePerOrder" data-i18n-key="form.member.onePerOrder" hidden>Ét medlemskab pr. køb. Har du flere børn, køber du til ét ad gangen.</p>
+                                        <div id="memberSummary" class="member-summary" data-member-copy hidden>
+                                            <p class="member-summary-age" id="memberSummaryAge" hidden></p>
+                                            <p class="member-summary-email" id="memberSummaryEmail"></p>
+                                            <button type="button" class="member-summary-edit" data-action="edit-handoff-member" data-i18n-key="form.member.edit">Ret</button>
                                         </div>
                                     </div>
-                                    
-                                    <div class="form-group phone-number">
-                                        <label for="parentPhoneNumber" data-i18n-key="form.parentPhoneNumber">Mobile number*</label>
-                                        <input type="tel" id="parentPhoneNumber" name="parentPhoneNumber" placeholder="" data-i18n-placeholder="form.parentPhoneNumber.placeholder" data-api-field="guardian.phone.number">
+                                </div>
+                                <p class="member-section-label" id="existingMemberLabel" data-member-copy hidden>Allerede oprettet</p>
+                                <div id="existingMemberList" class="existing-member-list" hidden></div>
+                                <button type="button" id="addAnotherMember" class="existing-member-option existing-member-add" data-action="add-another-member" hidden>
+                                    <span class="existing-member-avatar existing-member-avatar-add" id="addAnotherMemberIcon" aria-hidden="true">+</span>
+                                    <span class="existing-member-name" id="addAnotherMemberText">Medlemskab til et nyt barn</span>
+                                </button>
+                                <div class="registration-form">
+                                    <div id="memberNewFields">
+                                    <div class="member-new-header" id="memberNewChrome">
+                                        <h4 class="member-new-title" id="memberNewTitle">Nyt barn</h4>
+                                        <button type="button" class="member-new-cancel" id="cancelAddMember" data-action="cancel-add-member" data-i18n-key="button.cancel" hidden>Annuller</button>
                                     </div>
-                                </div>
-                                
-                                <div class="form-group">
-                                    <label for="parentPassword" data-i18n-key="form.password.create">Password*</label>
-                                   <input type="password" id="parentPassword" name="parentPassword" placeholder="" data-i18n-placeholder="form.password.create.placeholder" data-api-field="guardian.password" required minlength="6">
-                                </div>
-                                
-                                <div class="form-group">
-                                    <label for="parentPrimaryGym">Primary Boulders gym / Pick-up point*</label>
-                                    <div class="select-container">
-                                        <select id="parentPrimaryGym" name="parentPrimaryGym" data-api-field="guardian.primaryGym" required>
-                                            <option value="">Select a gym</option>
-                                            <option value="boulders-copenhagen">Boulders Copenhagen</option>
-                                            <option value="boulders-aarhus">Boulders Aarhus</option>
-                                            <option value="boulders-odense">Boulders Odense</option>
-                                        </select>
-                                        <span class="dropdown-arrow">▼</span>
+                                    <div class="form-row">
+                                        <div class="form-group">
+                                            <label for="memberFirstName" data-i18n-key="form.firstName">First name*</label>
+                                            <input type="text" id="memberFirstName" name="memberFirstName" autocomplete="off" placeholder="" data-i18n-placeholder="form.firstName.placeholder" data-member-field="firstName" aria-describedby="memberFirstNameError">
+                                            <div class="error-message" id="memberFirstNameError"></div>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="memberLastName" data-i18n-key="form.lastName">Last name*</label>
+                                            <input type="text" id="memberLastName" name="memberLastName" autocomplete="off" placeholder="" data-i18n-placeholder="form.lastName.placeholder" data-member-field="lastName" aria-describedby="memberLastNameError">
+                                            <div class="error-message" id="memberLastNameError"></div>
+                                        </div>
                                     </div>
+                                    <div class="form-group">
+                                        <label for="memberDateOfBirth" data-i18n-key="form.dateOfBirth">Date of birth*</label>
+                                        <div class="date-input-container">
+                                            <input type="date" id="memberDateOfBirth" name="memberDateOfBirth" class="date-input" autocomplete="off" data-member-field="dateOfBirth" aria-describedby="memberDateOfBirthError memberAgeStatus">
+                                        </div>
+                                        <p class="member-age-status" id="memberAgeStatus" aria-live="polite" hidden></p>
+                                        <div class="error-message" id="memberDateOfBirthError"></div>
+                                    </div>
+                                    <div class="form-group" id="memberEmailGroup" hidden>
+                                        <label for="memberEmail" data-i18n-key="form.member.email">E-mail*</label>
+                                        <input type="email" id="memberEmail" name="memberEmail" autocomplete="off" data-member-field="email" aria-describedby="memberEmailError">
+                                        <p class="member-email-hint" data-i18n-key="form.member.emailOwn">E-mailen skal være den unges egen, ikke værgens.</p>
+                                        <div class="error-message" id="memberEmailError"></div>
+                                    </div>
+                                    <button type="button" class="existing-member-option member-add-child" id="addChildButton" data-action="add-child" data-i18n-key="form.member.addChild">Gem barn</button>
+                                    </div>
+                                    <div class="form-group" id="juniorFormActions"></div>
                                 </div>
-                            </form>
-                        </div>
-                    </div>
                             </div>
                         </div>
                         
@@ -1238,6 +1234,16 @@
                                 
                                 <!-- Consents -->
                                 <div class="consents-section">
+                                    <label class="consent-checkbox cart-declaration" id="studentDeclarationRow" hidden>
+                                        <input type="checkbox" id="studentDeclaration">
+                                        <span class="checkmark"></span>
+                                        <span class="consent-text" id="studentDeclarationText"></span>
+                                    </label>
+                                    <label class="consent-checkbox cart-declaration" id="guardianDeclarationRow" hidden>
+                                        <input type="checkbox" id="guardianDeclaration">
+                                        <span class="checkmark"></span>
+                                        <span class="consent-text" id="guardianDeclarationText"></span>
+                                    </label>
                                     <label class="consent-checkbox">
                                         <input type="checkbox" id="termsConsent" data-api-field="consent.terms" required>
                                         <span class="checkmark"></span>
@@ -1284,6 +1290,7 @@
                                 </div>
                                 
                                 <!-- Checkout Button -->
+                                <p class="cart-notice" id="cartNotice" role="alert" hidden></p>
                                 <button class="checkout-btn" data-action="submit-checkout" disabled data-i18n-key="cart.checkout">
                                     Checkout
                                 </button>
