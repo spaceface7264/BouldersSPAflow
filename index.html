@@ -1045,14 +1045,6 @@
                                         <p class="member-email-hint" data-i18n-key="form.member.emailOwn">E-mailen skal være den unges egen, ikke værgens.</p>
                                         <div class="error-message" id="memberEmailError"></div>
                                     </div>
-                                    <div class="form-group form-group-consent">
-                                        <label class="consent-checkbox">
-                                            <input type="checkbox" id="memberGuardianConsent" data-member-field="guardianConsent" aria-describedby="memberGuardianConsentError">
-                                            <span class="checkmark"></span>
-                                            <span class="consent-text" id="memberConsentText" data-member-copy data-i18n-key="form.member.consent">I am the child's guardian and I accept the membership on the child's behalf.</span>
-                                        </label>
-                                        <div class="error-message" id="memberGuardianConsentError"></div>
-                                    </div>
                                     <button type="button" class="existing-member-option member-add-child" id="addChildButton" data-action="add-child" data-i18n-key="form.member.addChild">Tilføj barn</button>
                                     </div>
                                     <div class="form-group" id="juniorFormActions"></div>
@@ -1176,6 +1168,11 @@
                                 
                                 <!-- Consents -->
                                 <div class="consents-section">
+                                    <label class="consent-checkbox guardian-declaration" id="guardianDeclarationRow" hidden>
+                                        <input type="checkbox" id="guardianDeclaration">
+                                        <span class="checkmark"></span>
+                                        <span class="consent-text" id="guardianDeclarationText"></span>
+                                    </label>
                                     <label class="consent-checkbox">
                                         <input type="checkbox" id="termsConsent" data-api-field="consent.terms" required>
                                         <span class="checkmark"></span>

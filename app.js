@@ -65,7 +65,7 @@ import {
   choosePricedCustomerType,
   memberKey,
 } from './utils/registrationIdentity.js';
-import { memberAgeStatus, possessive } from './utils/memberCopy.js';
+import { memberAgeStatus } from './utils/memberCopy.js';
 import { sanitizeHTML } from './sanitize.js';
 import confetti from 'canvas-confetti';
 import posthog, { isPostHogEnabled } from './posthog.js';
@@ -1380,16 +1380,11 @@ const REQUIRED_FIELDS = [
   'primaryGym',
 ];
 
-const PARENT_REQUIRED_FIELDS = [
-  'memberGuardianConsent',
-];
-
 const MEMBER_ERROR_FIELDS = [
   'memberFirstName',
   'memberLastName',
   'memberDateOfBirth',
   'memberEmail',
-  'memberGuardianConsent',
 ];
 
 const CARD_FIELDS = ['cardNumber', 'expiryDate', 'cvv', 'cardholderName'];
@@ -6118,6 +6113,7 @@ const state = {
   editingSavedMember: false,
   memberBirthDate: null,
   guardianHandoffActive: false,
+  guardianDeclarationSubject: null,
   juniorCustomerTypeId: null,
   studentYouthCustomerTypeId: null,
   pricedCustomerTypes: null,
@@ -7828,8 +7824,7 @@ const translations = {
     'form.payer.save': 'Opret betalers konto',
     'form.member.title': 'Hvem skal klatre?',
     'form.member.roleHint': 'Vælg barnet, medlemskabet skal gælde for.',
-    'form.member.consent': 'Jeg er barnets værge og accepterer medlemskabet på barnets vegne.',
-    'form.member.required': 'Udfyld barnets navn, fødselsdato og værgesamtykke.',
+    'form.member.required': 'Udfyld barnets navn og fødselsdato.',
     'form.member.under16': 'Junior er til børn under 16 år.',
     'form.member.ownEmail': 'Barnets e-mail skal være barnets egen.',
     'form.member.unavailable': 'Junior kan ikke købes online lige nu.',
@@ -7866,7 +7861,6 @@ const translations = {
     'form.member.youthHint': 'Medlemskabet gælder den unge.',
     'form.member.productJunior': 'Junior',
     'form.member.productYouth': 'Ungdom',
-    'form.member.consentNamed': 'Jeg er {possessive} værge og køber medlemskabet for {name}.',
     'form.member.continueWith': 'Fortsæt med {name}',
     'form.member.ageShort': '{age} år',
     'form.member.ageJuniorOk': '{age} år. Junior passer.',
@@ -7876,11 +7870,13 @@ const translations = {
     'form.member.error.firstName': 'Indtast fornavn.',
     'form.member.error.lastName': 'Indtast efternavn.',
     'form.member.error.birthDate': 'Angiv en gyldig fødselsdato.',
-    'form.member.error.consent': 'Bekræft, at du er værge.',
     'form.member.edit': 'Ret',
     'form.member.ageTooYoung': 'Alderen skal være mindst {age} år.',
     'form.member.ageTooOld': 'Alderen må højst være {age} år.',
-    'form.guardian.title': 'Værge',
+    'form.guardian.title': 'Forælder eller værge',
+    'form.guardian.declaration': 'Jeg bekræfter, at jeg er fyldt 18 år, at jeg er forælder til eller værge for {name}, og at alle oplysninger er korrekte.*',
+    'form.guardian.declarationChild': 'barnet',
+    'form.guardian.declarationRequired': 'Bekræft, at du er fyldt 18 år, er forælder eller værge, og at oplysningerne er korrekte.',
     'form.guardian.hint': 'Din konto. Du skal være fyldt 18 år, og du betaler for medlemskabet.',
     'form.guardian.prompt': 'Udfyld værgens oplysninger. Medlemskabet gælder den unge.',
     'form.parentFullName': 'Fornavn og efternavn*', 'form.parentFullName.placeholder': 'Indtast dit fulde navn',
@@ -8289,8 +8285,7 @@ const translations = {
     'form.payer.save': 'Create payer account',
     'form.member.title': 'Who is climbing?',
     'form.member.roleHint': 'Choose the child this membership is for.',
-    'form.member.consent': 'I am the child\'s guardian and I accept the membership on the child\'s behalf.',
-    'form.member.required': 'Enter the child\'s name, date of birth, and guardian consent.',
+    'form.member.required': 'Enter the child\'s name and date of birth.',
     'form.member.under16': 'Junior is for children under 16.',
     'form.member.ownEmail': 'The child\'s email has to be their own.',
     'form.member.unavailable': 'Junior can\'t be bought online right now.',
@@ -8327,7 +8322,6 @@ const translations = {
     'form.member.youthHint': 'The membership is for the young person.',
     'form.member.productJunior': 'Junior',
     'form.member.productYouth': 'Youth',
-    'form.member.consentNamed': 'I am {possessive} guardian and I am buying this membership for {name}.',
     'form.member.continueWith': 'Continue with {name}',
     'form.member.ageShort': '{age} years',
     'form.member.ageJuniorOk': '{age} years. Junior fits.',
@@ -8337,11 +8331,13 @@ const translations = {
     'form.member.error.firstName': 'Enter a first name.',
     'form.member.error.lastName': 'Enter a last name.',
     'form.member.error.birthDate': 'Enter a valid date of birth.',
-    'form.member.error.consent': 'Confirm that you are the guardian.',
     'form.member.edit': 'Edit',
     'form.member.ageTooYoung': 'Age must be at least {age}.',
     'form.member.ageTooOld': 'Age must be no more than {age}.',
-    'form.guardian.title': 'Guardian',
+    'form.guardian.title': 'Parent or guardian',
+    'form.guardian.declaration': 'I confirm that I am at least 18, that I am a parent or guardian of {name}, and that all the information is correct.*',
+    'form.guardian.declarationChild': 'the child',
+    'form.guardian.declarationRequired': 'Confirm that you are at least 18, are a parent or guardian, and that the information is correct.',
     'form.guardian.hint': 'Your account. You must be 18, and you pay for the membership.',
     'form.guardian.prompt': 'Enter the guardian\'s details. The membership is for the young person.',
     'form.parentFullName': 'First and last name*', 'form.parentFullName.placeholder': 'Enter your full name',
@@ -8732,8 +8728,7 @@ const translations = {
     'form.payer.save': 'Konto der zahlenden Person erstellen',
     'form.member.title': 'Wer soll klettern?',
     'form.member.roleHint': 'Wähle das Kind, für das die Mitgliedschaft gelten soll.',
-    'form.member.consent': 'Ich bin der Vormund des Kindes und akzeptiere die Mitgliedschaft im Namen des Kindes.',
-    'form.member.required': 'Gib den Namen und das Geburtsdatum des Kindes an und bestätige die Vormundschaft.',
+    'form.member.required': 'Gib den Namen und das Geburtsdatum des Kindes an.',
     'form.member.under16': 'Junior ist für Kinder unter 16 Jahren.',
     'form.member.ownEmail': 'Die E-Mail des Kindes muss dem Kind gehören.',
     'form.member.unavailable': 'Junior kann gerade nicht online gekauft werden.',
@@ -8770,7 +8765,6 @@ const translations = {
     'form.member.youthHint': 'Die Mitgliedschaft gilt für die junge Person.',
     'form.member.productJunior': 'Junior',
     'form.member.productYouth': 'Jugend',
-    'form.member.consentNamed': 'Ich bin {possessive} Vormund und kaufe die Mitgliedschaft für {name}.',
     'form.member.continueWith': 'Weiter mit {name}',
     'form.member.ageShort': '{age} Jahre',
     'form.member.ageJuniorOk': '{age} Jahre. Junior passt.',
@@ -8780,11 +8774,13 @@ const translations = {
     'form.member.error.firstName': 'Gib den Vornamen ein.',
     'form.member.error.lastName': 'Gib den Nachnamen ein.',
     'form.member.error.birthDate': 'Gib ein gültiges Geburtsdatum an.',
-    'form.member.error.consent': 'Bestätige, dass du Vormund bist.',
     'form.member.edit': 'Bearbeiten',
     'form.member.ageTooYoung': 'Das Alter muss mindestens {age} Jahre sein.',
     'form.member.ageTooOld': 'Das Alter darf höchstens {age} Jahre sein.',
-    'form.guardian.title': 'Vormund',
+    'form.guardian.title': 'Elternteil oder Vormund',
+    'form.guardian.declaration': 'Ich bestätige, dass ich mindestens 18 Jahre alt bin, dass ich ein Elternteil oder Vormund von {name} bin und dass alle Angaben korrekt sind.*',
+    'form.guardian.declarationChild': 'dem Kind',
+    'form.guardian.declarationRequired': 'Bestätige, dass du mindestens 18 Jahre alt und ein Elternteil oder Vormund bist und dass die Angaben korrekt sind.',
     'form.guardian.hint': 'Dein Konto. Du musst 18 Jahre alt sein und bezahlst die Mitgliedschaft.',
     'form.guardian.prompt': 'Gib die Angaben des Vormunds ein. Die Mitgliedschaft gilt für die junge Person.',
     'form.parentFullName': 'Vorname und Nachname*', 'form.parentFullName.placeholder': 'Geben Sie Ihren vollständigen Namen ein',
@@ -10455,6 +10451,11 @@ function setupEventListeners() {
         console.warn('[Terms Consent] Could not remove from localStorage:', e);
       }
     }
+    updateCheckoutButton();
+  });
+
+  document.getElementById('guardianDeclaration')?.addEventListener('change', (event) => {
+    state.guardianDeclarationSubject = event.target.checked ? guardianDeclarationSubject() : null;
     updateCheckoutButton();
   });
 
@@ -12832,7 +12833,7 @@ async function handleSaveAccount() {
     const saveBtn = document.querySelector('[data-action="save-account"]');
     if (saveBtn) {
       saveBtn.disabled = false;
-      saveBtn.textContent = 'Save Account';
+      saveBtn.textContent = t(saveBtn.getAttribute('data-i18n-key') || 'form.saveAccount');
     }
     return;
   }
@@ -12845,7 +12846,7 @@ async function handleSaveAccount() {
     const saveBtn = document.querySelector('[data-action="save-account"]');
     if (saveBtn) {
       saveBtn.disabled = false;
-      saveBtn.textContent = 'Save Account';
+      saveBtn.textContent = t(saveBtn.getAttribute('data-i18n-key') || 'form.saveAccount');
     }
     return;
   }
@@ -13332,7 +13333,7 @@ async function handleSaveAccount() {
   } finally {
     // Reset button state
     saveBtn.disabled = false;
-    saveBtn.textContent = 'Save Account';
+    saveBtn.textContent = t(saveBtn.getAttribute('data-i18n-key') || 'form.saveAccount');
     // Ensure checkout button is not stuck in Processing (user may have switched flows)
     state.checkoutInProgress = false;
     setCheckoutLoadingState(false);
@@ -19691,6 +19692,7 @@ function clearStoredJuniorMember() {
   state.editingSavedMember = false;
   state.addingMember = false;
   state.memberPickBeforeAdd = null;
+  clearGuardianDeclaration();
   hideMemberSavedMark();
   state.existingMembersLoadedFor = null;
   state.payerSubscriptions = [];
@@ -19728,7 +19730,6 @@ function readMemberForm() {
     countryCode,
     phoneNumber,
     phone: phoneNumber ? { countryCode, number: phoneNumber } : null,
-    guardianConsent: Boolean(document.getElementById('memberGuardianConsent')?.checked),
   };
 }
 
@@ -20130,8 +20131,8 @@ async function ensureMemberCustomerOnce() {
   }
 
   const form = readMemberForm();
-  if (!form.firstName || !form.lastName || !form.birthDate || !form.guardianConsent) {
-    notifyMemberBlock(t('form.member.required', 'Udfyld barnets navn, fødselsdato og værgesamtykke.'));
+  if (!form.firstName || !form.lastName || !form.birthDate) {
+    notifyMemberBlock(t('form.member.required', 'Udfyld barnets navn og fødselsdato.'));
     return null;
   }
 
@@ -20357,9 +20358,6 @@ function validateMemberFields() {
       ? t('form.member.emailOwn', 'E-mailen skal være den unges egen, ikke værgens.')
       : t('form.member.ownEmail', 'Barnets e-mail skal være barnets egen.');
   }
-  if (!form.guardianConsent) {
-    errors.memberGuardianConsent = t('form.member.error.consent', 'Bekræft, at du er værge.');
-  }
   return { ok: Object.keys(errors).length === 0, errors };
 }
 
@@ -20548,7 +20546,7 @@ function refreshMemberCopy() {
   const handoff = state.guardianHandoffActive === true;
   const name = memberDisplayName();
   const onThisOrder = memberOnThisOrder() && !handoff;
-  const heading = onThisOrder || savedMemberIsCollapsed() ? memberFullName() : name;
+  const heading = onThisOrder || savedMemberIsCollapsed() || (handoff && !state.editingHandoffMember) ? memberFullName() : name;
   const title = document.getElementById('memberFormTitle');
   const hint = document.getElementById('memberFormHint');
   const picker = juniorPickerActive();
@@ -20576,16 +20574,7 @@ function refreshMemberCopy() {
       }
     }
   }
-  const consent = document.getElementById('memberConsentText');
-  if (consent) {
-    if (!name) {
-      consent.textContent = t('form.member.consent');
-    } else {
-      consent.textContent = t('form.member.consentNamed', 'Jeg er {possessive} værge og køber medlemskabet for {name}.')
-        .replaceAll('{possessive}', possessive(name, state.language || DEFAULT_LANGUAGE))
-        .replaceAll('{name}', name);
-    }
-  }
+  syncGuardianDeclaration();
   const both = memberBlockIsVisible() && createSectionIsVisible();
   const payerFirst = juniorAwaitingPayer() && createSectionIsVisible();
   const buyerStep = document.getElementById('buyerRoleStep');
@@ -20630,7 +20619,8 @@ function refreshMemberSectionLabels() {
   const handoff = state.guardianHandoffActive === true;
   const onThisOrder = memberOnThisOrder() && !handoff;
   if (current) {
-    current.hidden = juniorPickerActive() || !onThisOrder;
+    current.hidden = juniorPickerActive() || !(onThisOrder || handoff);
+    if (handoff) current.textContent = t('form.member.onThisOrder', 'På dette medlemskab');
     if (onThisOrder) {
       const isNew = state.pickedMemberId == null && currentMemberRecord()?.createdThisSession === true;
       current.textContent = isNew
@@ -20696,10 +20686,52 @@ function setupMemberFormUx() {
     field.addEventListener('input', onEdit);
     field.addEventListener('change', onEdit);
   });
-  document.getElementById('memberGuardianConsent')?.addEventListener('change', () => {
-    clearMemberFieldErrorIfPassing('memberGuardianConsent');
-    updateMemberSaveButtonState();
-    checkSaveAccountButtonState();
+}
+
+/** Junior and 16-17 handoff purchases: an adult pays on behalf of a child. */
+function guardianDeclarationRequired() {
+  return selectedJuniorStatus() === 'junior' || state.guardianHandoffActive === true;
+}
+
+function guardianDeclarationSubject() {
+  const birth = document.getElementById('memberDateOfBirth')?.value || state.memberBirthDate || '';
+  return `${memberFullName()}|${birth}`;
+}
+
+function clearGuardianDeclaration() {
+  state.guardianDeclarationSubject = null;
+  const box = document.getElementById('guardianDeclaration');
+  if (box) box.checked = false;
+}
+
+/**
+ * The declaration names one child, so changing the child clears it.
+ * It is never stored: every purchase needs a fresh confirmation.
+ */
+function syncGuardianDeclaration() {
+  const box = document.getElementById('guardianDeclaration');
+  const row = document.getElementById('guardianDeclarationRow');
+  const text = document.getElementById('guardianDeclarationText');
+  if (!box || !row || !text) return;
+  const required = guardianDeclarationRequired();
+  if (box.checked && (!required || state.guardianDeclarationSubject !== guardianDeclarationSubject())) {
+    clearGuardianDeclaration();
+  }
+  row.hidden = !required;
+  box.required = required;
+  text.textContent = t('form.guardian.declaration')
+    .replaceAll('{name}', () => memberDisplayName() || t('form.guardian.declarationChild'));
+  // Members re-render during checkout; that must not re-enable the button.
+  if (!state.checkoutInProgress) updateCheckoutButton();
+}
+
+/** The next person at the form is the guardian, who has to give their own consents. */
+function clearAccountConsents() {
+  ['marketingConsent', 'smsConsent', 'privacyConsent', 'termsConsent'].forEach((id) => {
+    const box = document.getElementById(id);
+    if (!box?.checked) return;
+    box.checked = false;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 
@@ -20973,8 +21005,6 @@ function addAnotherMember() {
     const field = document.getElementById(id);
     if (field) field.value = '';
   });
-  const consent = document.getElementById('memberGuardianConsent');
-  if (consent) consent.checked = false;
   clearMemberFieldErrors();
   renderExistingMembers(state.existingMembers);
   refreshMemberCopy();
@@ -21050,6 +21080,8 @@ function beginGuardianHandoff() {
   write('firstName', '');
   write('lastName', '');
   write('dateOfBirth', '');
+  clearAccountConsents();
+  clearGuardianDeclaration();
   state.guardianHandoffActive = true;
   state.editingHandoffMember = false;
   state.pickedMemberId = null;
@@ -21260,8 +21292,6 @@ function updateMemberFormVisibility() {
   const loginFirst = document.getElementById('juniorLoginFirst');
   if (loginFirst) loginFirst.hidden = !awaitingPayer || Boolean(show);
   const showActive = showJunior || state.guardianHandoffActive === true;
-  const consent = document.getElementById('memberGuardianConsent');
-  if (consent) consent.required = Boolean(showActive && state.pickedMemberId == null);
   const emailGroup = document.getElementById('memberEmailGroup');
   const emailField = document.getElementById('memberEmail');
   if (emailGroup) emailGroup.hidden = state.guardianHandoffActive !== true;
@@ -28156,6 +28186,13 @@ function validateForm(animate = false) {
     }
   }
 
+  if (guardianDeclarationRequired() && !document.getElementById('guardianDeclaration')?.checked) {
+    const message = t('form.guardian.declarationRequired');
+    isValid = false;
+    errors.push(message);
+    if (animate) document.querySelector('.consents-section')?.classList.add('error');
+  }
+
   if (!DOM.termsConsent?.checked) {
     isValid = false;
     errors.push('Terms consent not accepted');
@@ -28205,7 +28242,7 @@ function validateForm(animate = false) {
 }
 
 function clearErrorStates() {
-  [...REQUIRED_FIELDS, ...PARENT_REQUIRED_FIELDS, ...CARD_FIELDS, ...MEMBER_ERROR_FIELDS].forEach((fieldId) => {
+  [...REQUIRED_FIELDS, ...CARD_FIELDS, ...MEMBER_ERROR_FIELDS].forEach((fieldId) => {
     const field = document.getElementById(fieldId);
     const formGroup = field?.closest('.form-group');
     if (formGroup) {
@@ -28319,7 +28356,9 @@ function updateCheckoutButton() {
   // Enable checkout if: privacy + terms accepted, AND (membership OR punch cards OR addons)
   // Payment method no longer required from UI - card is used by default
   const hasProduct = hasMembership || hasPunchCards || hasAddons;
-  DOM.checkoutBtn.disabled = !(privacyAccepted && termsAccepted && hasProduct);
+  const declarationAccepted = !guardianDeclarationRequired()
+    || document.getElementById('guardianDeclaration')?.checked === true;
+  DOM.checkoutBtn.disabled = !(privacyAccepted && termsAccepted && declarationAccepted && hasProduct);
   const { isFreeTrialSelected, isZeroTotal, isFreeFlow } = applyFreeFlowCartUi();
   
   const consentsSection = document.querySelector('.consents-section');

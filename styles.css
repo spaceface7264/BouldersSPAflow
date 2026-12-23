@@ -5160,6 +5160,39 @@ html[data-landing-route="LandingFirstClimb"] .category-item[data-category="first
     border-radius: 12px;
 }
 
+/* Child card above the guardian's account form */
+.parent-guardian-form:has(+ [data-auth-section="create"]) {
+    margin-top: 0;
+    margin-bottom: 24px;
+}
+
+/* Nothing left to fill in or submit: drop the empty form's spacing */
+#parentGuardianForm .registration-form:has(#memberNewFields[hidden]):has(#juniorFormActions:empty) {
+    display: none;
+}
+
+#parentGuardianForm:has(#memberNewFields[hidden]):has(#juniorFormActions:empty) .profile-role {
+    margin-bottom: 0;
+}
+
+/* Step 4 form rhythm: rows fill the card, fields sit 16px apart */
+#step-4 .registration-form,
+#step-4 #saveAccountActions,
+#step-4 #juniorFormActions {
+    margin-bottom: 0;
+}
+
+#step-4 .registration-form .form-group:not(.form-group-consent):not(#saveAccountActions):not(#juniorFormActions) {
+    margin-bottom: 16px;
+}
+
+@media (min-width: 481px) {
+    #step-4 .registration-form .form-row > .form-group:not(.phone-country) {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+}
+
 .parent-guardian-form.is-revealed {
     animation: slideDown 220ms cubic-bezier(0.23, 1, 0.32, 1);
 }
@@ -8164,6 +8197,7 @@ body.firstclimb-flow .summary-edit-btn {
 .consent-checkbox {
     display: flex;
     align-items: center;
+    position: relative;
     cursor: pointer;
     color: var(--color-text-secondary);
     font-size: var(--font-size-base);
@@ -8178,8 +8212,35 @@ body.firstclimb-flow .summary-edit-btn {
     opacity: 0.9;
 }
 
+/* Visually hidden, but still reachable by keyboard and screen readers */
 .consent-checkbox input[type="checkbox"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+}
+
+.consent-checkbox input[type="checkbox"]:focus-visible + .checkmark {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+
+/* No links in this text, so the whole row can be the click target */
+.guardian-declaration {
+    align-items: flex-start;
+    margin-bottom: 12px;
+    pointer-events: auto;
+}
+
+.guardian-declaration[hidden] {
     display: none;
+}
+
+.guardian-declaration .checkmark {
+    margin-top: 2px;
 }
 
 .consent-checkbox .checkmark {
@@ -13243,7 +13304,7 @@ body.firstclimb-flow:has(#step-5.step-panel.active) .firstclimb-banner {
 
     #step-4 .form-row {
         flex-direction: column;
-        gap: 12px;
+        gap: 0;
     }
 
     #step-4 .phone-country,
