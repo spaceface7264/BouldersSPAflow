@@ -10014,6 +10014,7 @@ const translations = {
     'form.member.addAnother': 'Medlemskab til et nyt barn',
     'form.member.editNew': 'Ret oplysninger for {name}',
     'form.member.editTitle': 'Ret barnets oplysninger',
+    'form.member.onePerOrder': 'Ét medlemskab pr. køb. Har du flere børn, køber du til ét ad gangen.',
     'form.member.onAccount': 'Allerede på din konto',
     'form.member.alreadyHas': 'Har allerede {product}',
     'form.member.membershipUnknown': 'Medlemskab kunne ikke tjekkes',
@@ -10536,6 +10537,7 @@ const translations = {
     'form.member.addAnother': 'Membership for a new child',
     'form.member.editNew': 'Edit details for {name}',
     'form.member.editTitle': 'Edit the child\'s details',
+    'form.member.onePerOrder': 'One membership per purchase. If you have more children, buy for one at a time.',
     'form.member.onAccount': 'Already on your account',
     'form.member.alreadyHas': 'Already has {product}',
     'form.member.membershipUnknown': 'Membership could not be checked',
@@ -11023,6 +11025,7 @@ const translations = {
     'form.member.addAnother': 'Mitgliedschaft für ein neues Kind',
     'form.member.editNew': 'Angaben für {name} ändern',
     'form.member.editTitle': 'Angaben des Kindes ändern',
+    'form.member.onePerOrder': 'Eine Mitgliedschaft pro Kauf. Bei mehreren Kindern kaufst du für eines nach dem anderen.',
     'form.member.onAccount': 'Bereits auf deinem Konto',
     'form.member.alreadyHas': 'Hat bereits {product}',
     'form.member.membershipUnknown': 'Mitgliedschaft konnte nicht geprüft werden',
@@ -23512,6 +23515,8 @@ function refreshMemberCopy() {
   const picker = juniorPickerActive();
   const eyebrow = document.getElementById('memberProductEyebrow');
   if (eyebrow) eyebrow.hidden = !picker;
+  const onePerOrder = document.getElementById('memberOnePerOrder');
+  if (onePerOrder) onePerOrder.hidden = !picker;
   if (title) {
     title.textContent = picker
       ? t('form.member.title')
