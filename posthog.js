@@ -55,6 +55,10 @@ function syncWithConsent() {
       capture_pageview: 'history_change',
       // Unused here, and these requests bypass before_send with the full address and referrer.
       advanced_disable_flags: true,
+      // Buttons show children's names and ages. The app sends its own named events instead.
+      autocapture: false,
+      capture_dead_clicks: false,
+      session_recording: { maskAllInputs: true, maskTextSelector: '*' },
       before_send: (event) => (event && isPostHogEnabled ? withoutTokens(event) : null),
       logs: {
         serviceName: 'boulders-signup-web',

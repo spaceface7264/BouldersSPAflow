@@ -240,6 +240,8 @@ function capCouponDiscountKr(discountAmount, subtotal) {
 
 /** The code the user typed in the discount field wins over a previously stored code. */
 function resolveDiscountCodeToApply() {
+  // The field is hidden for memberships, so a code left from another product must not apply.
+  if (isGuardianFlowPlan()) return null;
   const typed = DOM.discountInput && DOM.discountInput.value.trim();
   return typed ? typed.toUpperCase() : state.discountCode;
 }
@@ -3506,6 +3508,15 @@ class AuthAPI {
     // Update header auth indicator when tokens are cleared
     refreshHeaderAuthIndicator();
     
+    // An expired session has to bring the login form back. Logout and the landing guard
+    // clear customerId and update the page themselves.
+    setTimeout(() => {
+      if (isUserAuthenticated() || state.customerId == null || state.currentStep !== 4) return;
+      refreshLoginUI();
+      switchAuthMode('login', state.authenticatedEmail);
+      updateMemberFormVisibility();
+    });
+
     // Dispatch event to notify React components
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('auth-state-changed'));
@@ -9980,7 +9991,8 @@ const translations = {
     'form.membershipAge.buyer_under_18': 'Du skal være 18 år for at betale for medlemskabet. Bed en forælder eller værge om at logge ind og købe det.',
     'form.membershipAge.switchToYouth': 'Skift til Student & Youth',
     'form.membershipAge.youthUnavailable': 'Student- og ungdomsmedlemskabet findes ikke for denne hal.',
-    'form.membershipAge.loggedInUnder18': 'Du skal være 18 år for at købe. Log ud, og bed en forælder eller værge om at købe {plan} til dig fra deres egen konto.',
+    'form.membershipAge.loggedInUnder18': 'Du skal være 18 år for at købe. Log ud, og bed en forælder eller værge om at logge ind og købe Junior til dig.',
+    'form.membershipAge.loggedInYouth': 'Du skal være 18 år for at betale. Log ud, vælg Student & Youth, og udfyld dine egne oplysninger. Så kan en forælder eller værge overtage og betale.',
     'form.member.emailInUse': 'Der findes allerede en profil med {email}. Tilhører den {name}, så gå til kassen igen. Ellers skal du rette e-mailen.',
     'form.payerAge.childTitle': 'Er det barnets fødselsdato?',
     'form.payerAge.childText': 'Den, der betaler, skal være fyldt 18 år. Vi kan flytte navn og fødselsdato til barnet, så du kan udfylde dine egne.',
@@ -10505,7 +10517,8 @@ const translations = {
     'form.membershipAge.buyer_under_18': 'You must be 18 to pay for the membership. Ask a parent or guardian to log in and buy it.',
     'form.membershipAge.switchToYouth': 'Switch to Student & Youth',
     'form.membershipAge.youthUnavailable': 'This gym has no student and youth membership.',
-    'form.membershipAge.loggedInUnder18': 'You must be 18 to buy. Log out and ask a parent or guardian to buy {plan} for you from their own account.',
+    'form.membershipAge.loggedInUnder18': 'You must be 18 to buy. Log out and ask a parent or guardian to log in and buy Junior for you.',
+    'form.membershipAge.loggedInYouth': 'You must be 18 to pay. Log out, choose Student & Youth and enter your own details. A parent or guardian can then take over and pay.',
     'form.member.emailInUse': 'There is already a profile with {email}. If it belongs to {name}, go to checkout again. Otherwise, correct the email.',
     'form.payerAge.childTitle': 'Is this the child\'s date of birth?',
     'form.payerAge.childText': 'The person paying must be at least 18. We can move the name and date of birth to the child, so you can enter your own.',
@@ -10995,7 +11008,8 @@ const translations = {
     'form.membershipAge.buyer_under_18': 'Du musst 18 Jahre alt sein, um die Mitgliedschaft zu bezahlen. Bitte ein Elternteil oder einen Vormund, sich anzumelden und sie zu kaufen.',
     'form.membershipAge.switchToYouth': 'Zu Student & Youth wechseln',
     'form.membershipAge.youthUnavailable': 'Für diese Halle gibt es keine Studenten- und Jugendmitgliedschaft.',
-    'form.membershipAge.loggedInUnder18': 'Du musst 18 Jahre alt sein, um zu kaufen. Melde dich ab und bitte ein Elternteil oder einen Vormund, {plan} über das eigene Konto für dich zu kaufen.',
+    'form.membershipAge.loggedInUnder18': 'Du musst 18 Jahre alt sein, um zu kaufen. Melde dich ab und bitte ein Elternteil oder einen Vormund, sich anzumelden und Junior für dich zu kaufen.',
+    'form.membershipAge.loggedInYouth': 'Du musst 18 Jahre alt sein, um zu bezahlen. Melde dich ab, wähle Student & Youth und gib deine eigenen Daten ein. Dann kann ein Elternteil oder Vormund übernehmen und bezahlen.',
     'form.member.emailInUse': 'Es gibt bereits ein Profil mit {email}. Gehört es {name}, geh erneut zur Kasse. Korrigiere sonst die E-Mail.',
     'form.payerAge.childTitle': 'Ist das das Geburtsdatum des Kindes?',
     'form.payerAge.childText': 'Wer bezahlt, muss mindestens 18 Jahre alt sein. Wir können Name und Geburtsdatum zum Kind verschieben, damit du deine eigenen Angaben eintragen kannst.',
@@ -15064,13 +15078,14 @@ async function reuseExistingAccount(email, password) {
   if (!email || !password) {
     return { ok: false, error: null };
   }
+  let response;
   try {
-    await authAPI.login(email, password, { saveTokens: true });
+    response = await authAPI.login(email, password, { saveTokens: true });
   } catch (error) {
     return { ok: false, error };
   }
   try {
-    await syncAuthenticatedCustomerState(undefined, email);
+    await syncCustomerAfterLogin(response, email);
   } catch (syncErr) {
     devWarn('[registration] Customer sync failed after reusing account:', syncErr);
   }
@@ -15114,6 +15129,22 @@ function showRegistrationRateLimit(error, surface) {
 function stopCheckoutForIdentity() {
   setCheckoutLoadingState(false);
   state.checkoutInProgress = false;
+}
+
+/** True when the member step already told the buyer what to fix. */
+function stopCheckoutForMemberBlock() {
+  if (!state.memberCheckoutBlocked) return false;
+  state.memberCheckoutBlocked = false;
+  setCheckoutLoadingState(false);
+  state.checkoutInProgress = false;
+  return true;
+}
+
+/** Take the customer id from this login. An id left from another account must not be reused. */
+async function syncCustomerAfterLogin(response, email = null) {
+  const username = (response?.data ?? response)?.username || getTokenMetadata()?.username;
+  const customerId = username && !looksLikeEmail(String(username)) ? username : undefined;
+  await syncAuthenticatedCustomerState(customerId, email);
 }
 
 async function finishSaveAccountAsExistingCustomer() {
@@ -15374,7 +15405,8 @@ async function handleSaveAccount() {
       console.log('[Save Account] Proceeding with account creation. Duplicate detection will be handled by API; on duplicate we try login and continue.');
     }
 
-    // One login before create. The old /99kr pre-check login lived here; it is not
+    // One login before create, only when the check could not say whether the email is known.
+    // The old /99kr pre-check login lived here; it is not
     // repeated below, so a successful match does not call authAPI.login twice.
     // runLandingGuard still runs on that success on guarded landing routes.
     const identityPassword = customerData.password || document.getElementById('password')?.value;
@@ -15399,22 +15431,18 @@ async function handleSaveAccount() {
       return;
     }
 
-    if (email && identityPassword) {
+    if (identity !== 'create' && email && identityPassword) {
       try {
-        await authAPI.login(email, identityPassword, { saveTokens: true });
+        const loginResponse = await authAPI.login(email, identityPassword, { saveTokens: true });
         try {
-          await syncAuthenticatedCustomerState(undefined, email);
+          await syncCustomerAfterLogin(loginResponse, email);
         } catch (syncErr) {
           devWarn('[Save Account] Customer sync failed after identity login:', syncErr);
         }
         await finishSaveAccountAsExistingCustomer();
         return;
       } catch (loginErr) {
-        if (isRegistrationLoginRateLimit(loginErr)) {
-          showRegistrationRateLimit(loginErr, 'saveAccount');
-          return;
-        }
-        // 401 and any other non-429 failure: the account is not this password, so create.
+        // Also on 429: create refuses an email that is already registered.
         devLog('[Save Account] Identity login did not match; creating customer:', loginErr?.status || loginErr?.message);
       }
     }
@@ -15619,8 +15647,7 @@ async function handleSaveAccount() {
       const password = customerData?.password || document.getElementById('password')?.value;
       if (emailVal && password) {
         try {
-          await authAPI.login(emailVal, password, { saveTokens: true });
-          await syncAuthenticatedCustomerState();
+          await syncCustomerAfterLogin(await authAPI.login(emailVal, password, { saveTokens: true }), emailVal);
           if (isGuardedLandingRoute()) {
             const guard = await runLandingGuard('saveAccount-duplicateEmail');
             if (guard.blocked) return;
@@ -15921,10 +15948,7 @@ function handleLogout() {
   state.membershipPlanId = null;
   clearStoredJuniorMember();
   hideCartNotice();
-  ['memberFirstName', 'memberLastName', 'memberDateOfBirth', 'memberEmail'].forEach((id) => {
-    const field = document.getElementById(id);
-    if (field) field.value = '';
-  });
+  clearMemberFields();
   clearMemberFieldErrors();
   state.addonIds.clear();
   state.valueCardQuantities.clear();
@@ -18170,12 +18194,12 @@ function clearReferral(reason) {
 }
 
 // Returns the recruiter customer ID to send as `recruitedBy` on a subscription
-// POST, or null if there is none / the referrer is the subscriber themselves.
+// POST, or null if there is none / the referrer is the subscriber or the payer.
 function getRecruitedByForPayload() {
   const entry = getActiveReferral();
   if (!entry) return null;
-  const subscriberId = subscriptionSubscriberId();
-  if (subscriberId && subscriberId === entry.ref) {
+  const ownIds = [subscriptionSubscriberId(), Number(state.customerId)];
+  if (ownIds.some((id) => id && id === Number(entry.ref))) {
     devWarn('[Referral] Self-referral detected, dropping ref:', entry.ref);
     clearReferral('self-referral');
     return null;
@@ -22798,7 +22822,8 @@ function rememberCreatedIdentity(identity, memberId) {
 
 function writeStoredMember(record) {
   state.subscriptionUserId = record.memberId;
-  state.orderMemberKey = record.memberKey;
+  // An existing order keeps the key it was made for, so ensureOrderCreated sees a changed child.
+  if (!state.orderId) state.orderMemberKey = record.memberKey;
   try {
     sessionStorage.setItem(CHECKOUT_MEMBER_STORAGE_KEY, JSON.stringify(record));
   } catch (error) {
@@ -23172,7 +23197,7 @@ async function ensureMemberCustomerOnce() {
       return null;
     }
     state.subscriptionUserId = stored.memberId;
-    state.orderMemberKey = key;
+    if (!state.orderId) state.orderMemberKey = key;
     clearMemberBlock();
     return stored.memberId;
   }
@@ -23290,9 +23315,12 @@ async function ensureMemberCustomerOnce() {
     return null;
   }
   originalConsoleLog('[other-payer] otheruser', { id: memberId, created: created?.created === true, mode });
-  // BRP matches on email, so a typo can point at somebody else. Ask once per email.
-  if (created.created === false && form.email && state.confirmedMemberEmail !== form.email.toLowerCase()) {
-    state.confirmedMemberEmail = form.email.toLowerCase();
+  // BRP matches on email, so a typo can point at somebody else. Going to checkout again with
+  // the same email confirms it; a retry within the same click does not.
+  const warned = state.memberEmailWarning;
+  const confirmed = warned?.email === form.email.toLowerCase() && warned.click !== checkoutClicks;
+  if (created.created === false && form.email && !confirmed) {
+    state.memberEmailWarning = { email: form.email.toLowerCase(), click: checkoutClicks };
     const message = t('form.member.emailInUse')
       .replaceAll('{email}', () => form.email)
       .replaceAll('{name}', () => form.firstName);
@@ -24028,6 +24056,7 @@ let existingMembersLoad = null;
 
 async function loadExistingMembers(payerId) {
   if (!payerId || !isUserAuthenticated() || !juniorMemberFormVisible()) {
+    state.existingMembersLoadedFor = null;
     renderExistingMembers([]);
     return;
   }
@@ -24137,6 +24166,13 @@ function addAnotherMember() {
   document.getElementById('memberFirstName')?.focus();
 }
 
+function clearMemberFields() {
+  ['memberFirstName', 'memberLastName', 'memberDateOfBirth', 'memberEmail'].forEach((id) => {
+    const field = document.getElementById(id);
+    if (field) field.value = '';
+  });
+}
+
 function cancelAddMember() {
   const restore = state.memberPickBeforeAdd;
   state.memberPickBeforeAdd = null;
@@ -24145,6 +24181,8 @@ function cancelAddMember() {
   if (restore?.id != null && pickExistingMember(restore.id, restore.birthDate || '', restore.firstName || '', restore.lastName || '')) {
     return;
   }
+  // Typed values would keep the form open.
+  clearMemberFields();
   if (!(state.existingMembers || []).length) state.addingMember = true;
   renderExistingMembers(state.existingMembers);
   refreshMemberCopy();
@@ -24440,6 +24478,8 @@ function updateMemberFormVisibility() {
   if (showJunior && isUserAuthenticated() && state.customerId) {
     void loadExistingMembers(state.customerId);
   } else if (!showJunior) {
+    // The list is emptied, so the next login has to fetch it again.
+    state.existingMembersLoadedFor = null;
     renderExistingMembers([]);
   }
   setupMemberFormUx();
@@ -24595,8 +24635,9 @@ function blockMembershipAgeGate(surface) {
   // someone aged 18 or over has to buy it.
   if (isUserAuthenticated() && (offer || reason === 'buyer_under_18')) {
     const age = ageInYears(loggedInBuyerBirthDate(), getTodayLocalDateString());
-    showCartNotice(t('form.membershipAge.loggedInUnder18')
-      .replaceAll('{plan}', age != null && age < 16 ? 'Junior' : 'Student & Youth'));
+    showCartNotice(t(age != null && age < 16
+      ? 'form.membershipAge.loggedInUnder18'
+      : 'form.membershipAge.loggedInYouth'));
     setCheckoutLoadingState(false);
     state.checkoutInProgress = false;
     updateFAQVisibility();
@@ -25136,11 +25177,14 @@ function getRetryDelayFromError(error, defaultMs = 120000) {
 }
 
 let checkoutStarting = false;
+/** Counts checkout clicks. A warning is only answered by a later click. */
+let checkoutClicks = 0;
 
 /** Several awaits run before checkoutInProgress is set, so a second click is stopped here. */
 async function handleCheckout() {
   if (checkoutStarting) return;
   checkoutStarting = true;
+  checkoutClicks += 1;
   hideCartNotice();
   try {
     await runCheckout();
@@ -25478,22 +25522,17 @@ async function runCheckout() {
               return;
             }
             reusedAccount = true;
-          } else if (email && identityPassword) {
+          } else if (identity !== 'create' && email && identityPassword) {
             try {
-              await authAPI.login(email, identityPassword, { saveTokens: true });
+              const loginResponse = await authAPI.login(email, identityPassword, { saveTokens: true });
               try {
-                await syncAuthenticatedCustomerState(undefined, email);
+                await syncCustomerAfterLogin(loginResponse, email);
               } catch (syncErr) {
                 devWarn('[checkout] Customer sync failed after identity login:', syncErr);
               }
               reusedAccount = true;
             } catch (loginErr) {
-              if (isRegistrationLoginRateLimit(loginErr)) {
-                showRegistrationRateLimit(loginErr, 'checkout');
-                stopCheckoutForIdentity();
-                return;
-              }
-              // 401 and any other non-429 failure fall through to createCustomer.
+              // Also on 429: create refuses an email that is already registered.
               devLog('[checkout] Identity login did not match; creating customer:', loginErr?.status || loginErr?.message);
             }
           }
@@ -25690,6 +25729,7 @@ async function runCheckout() {
         }
         try {
           await ensureOrderCreated('profile-create');
+          if (stopCheckoutForMemberBlock()) return;
           await ensureSubscriptionAttached('profile-create');
         } catch (orderError) {
           console.warn('[checkout] Could not auto-attach membership after profile creation:', orderError);
@@ -25704,8 +25744,7 @@ async function runCheckout() {
           const password = payload.customer?.password || customerData?.password;
           if (emailVal && password) {
             try {
-              await authAPI.login(emailVal, password, { saveTokens: true });
-              await syncAuthenticatedCustomerState();
+              await syncCustomerAfterLogin(await authAPI.login(emailVal, password, { saveTokens: true }), emailVal);
               customerId = state.customerId || getTokenMetadata()?.username || getTokenMetadata()?.userName;
               if (customerId) state.customerId = String(customerId);
               if (isGuardedLandingRoute()) {
@@ -25725,6 +25764,7 @@ async function runCheckout() {
                 console.warn('[checkout] Could not save customer to sessionStorage:', e);
               }
               await ensureOrderCreated('profile-create');
+              if (stopCheckoutForMemberBlock()) return;
               await ensureSubscriptionAttached('profile-create');
               duplicateResolvedWithLogin = true;
             } catch (loginErr) {
@@ -25785,12 +25825,7 @@ async function runCheckout() {
       console.log('[checkout] Ensuring order exists before adding items...');
       const ensuredOrderId = await ensureOrderCreated('checkout-flow');
       if (!ensuredOrderId) {
-        if (state.memberCheckoutBlocked) {
-          state.memberCheckoutBlocked = false;
-          setCheckoutLoadingState(false);
-          state.checkoutInProgress = false;
-          return;
-        }
+        if (stopCheckoutForMemberBlock()) return;
         if (state.orderAlignFailed) {
           state.orderAlignFailed = false;
           showToast(t(
@@ -31671,7 +31706,8 @@ function applyFreeFlowCartUi() {
 
   const discountSection = document.querySelector('.discount-section');
   if (discountSection) {
-    discountSection.style.display = isFreeTrialSelected ? 'none' : '';
+    // Memberships do not use discount codes.
+    discountSection.style.display = isFreeTrialSelected || isGuardianFlowPlan() ? 'none' : '';
   }
 
   applyBlackWeekCartUi();
