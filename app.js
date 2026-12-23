@@ -22584,9 +22584,22 @@ function clearStoredJuniorMember() {
   }
 }
 
-/** 'junior' | 'other' | 'unknown' | 'none'. Unknown means the id is set but the product is not loaded yet. */
+/**
+ * The guardian flow and its age rules are for memberships only (campaign memberships included).
+ * 15-day passes, free trials, punch cards and day tickets never use them.
+ * selectedProductType is 'membership' for passes too, so the plan id decides.
+ */
+function isGuardianFlowPlan() {
+  if (state.selectedProductType === 'punch-card') return false;
+  if (!/^(membership|campaign)-/.test(String(state.membershipPlanId || ''))) return false;
+  return !isTrialPassProduct(resolveSelectedAccessProduct());
+}
+
+/** 'junior' | 'other' | 'unknown' | 'none'. Unknown means the plan or its product is not loaded yet. */
 function selectedJuniorStatus() {
   if (state.selectedProductId == null || state.selectedProductId === '') return 'none';
+  if (state.selectedProductType !== 'punch-card' && !state.membershipPlanId) return 'unknown';
+  if (!isGuardianFlowPlan()) return 'other';
   if (Number(state.selectedProductId) === 56) return 'junior';
   const product = resolveSelectedAccessProduct();
   if (!product) return 'unknown';
@@ -22888,9 +22901,8 @@ function resolveStudentYouthCustomerTypeId(businessUnitId) {
 }
 
 function otherPayerMode() {
+  if (!isGuardianFlowPlan()) return null;
   if (state.guardianHandoffActive) return 'guardian';
-  if (state.selectedProductType === 'punch-card' || isFirstClimbRoute()) return null;
-  if (!isCheckoutSubscriptionPlan() && selectedJuniorStatus() !== 'junior') return null;
   return juniorMemberFormVisible() ? 'junior' : null;
 }
 
@@ -23568,7 +23580,7 @@ function setupMemberFormUx() {
 
 /** Junior and 16-17 handoff purchases: an adult pays on behalf of a child. */
 function guardianDeclarationRequired() {
-  return selectedJuniorStatus() === 'junior' || state.guardianHandoffActive === true;
+  return isGuardianFlowPlan() && (selectedJuniorStatus() === 'junior' || state.guardianHandoffActive === true);
 }
 
 function guardianDeclarationSubject() {
@@ -24144,7 +24156,7 @@ async function focusActiveKidField() {
 
 function updateMemberFormVisibility() {
   const kind = productKind(resolveSelectedAccessProduct());
-  if (state.guardianHandoffActive && kind !== 'studentYouth' && resolveSelectedAccessProduct()) {
+  if (state.guardianHandoffActive && (kind !== 'studentYouth' || !isGuardianFlowPlan()) && resolveSelectedAccessProduct()) {
     clearStoredJuniorMember();
   }
   const form = DOM.parentGuardianForm || document.getElementById('parentGuardianForm');
@@ -24228,14 +24240,10 @@ function membershipAgeMessage(reason) {
 
 /**
  * Returns true when the caller must stop before create and before payment.
- * Runs only when isCheckoutSubscriptionPlan() is true.
- * Punch cards and the /99kr day ticket are excluded: selectedProductType
- * punch-card, and isFirstClimbRoute().
+ * Runs only for memberships, see isGuardianFlowPlan().
  */
 function blockMembershipAgeGate(surface) {
-  if (state.selectedProductType === 'punch-card') return false;
-  if (isFirstClimbRoute()) return false;
-  if (!isCheckoutSubscriptionPlan()) return false;
+  if (!isGuardianFlowPlan()) return false;
 
   const route = routeCurrentMembership();
   if (!route || route.action === 'continue' || route.action === 'junior_member_form') {
