@@ -78,7 +78,7 @@ export function membershipAgeRoute({ buyerAge, productKind: kind }) {
   }
   if (kind === 'studentYouth') {
     if (buyerAge < 16) return { action: 'block', reason: 'choose_junior' };
-    if (buyerAge > 20) return { action: 'block', reason: 'student_youth_age' };
+    if (buyerAge > 20) return { action: 'student_id_required' };
     if (buyerAge < 18) return { action: 'guardian_handoff' };
     return { action: 'continue' };
   }

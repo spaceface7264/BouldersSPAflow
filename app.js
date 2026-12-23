@@ -9972,12 +9972,21 @@ const translations = {
     'form.forgotPassword': 'Glemt adgangskode?', 'form.login': 'Log ind', 'form.createAccount': 'Opret konto', 'form.loggedInAs': 'Logget ind som', 'form.address': 'Adresse:',
     'form.firstName': 'Fornavn*', 'form.firstName.placeholder': 'Fornavn', 'form.lastName': 'Efternavn*', 'form.lastName.placeholder': 'Efternavn',
     'form.dateOfBirth': 'Fødselsdato*', 'form.streetAddress': 'Gade og husnummer*', 'form.streetAddress.placeholder': 'Gade og husnummer',
-    'form.membershipAge.buyer_under_18': 'Du skal være 18 år for at betale for medlemskabet.',
+    'form.membershipAge.buyer_under_18': 'Du skal være 18 år for at betale for medlemskabet. Bed en forælder eller værge om at logge ind og købe det.',
+    'form.membershipAge.switchToYouth': 'Skift til Student & Youth',
+    'form.membershipAge.youthUnavailable': 'Student- og ungdomsmedlemskabet findes ikke for denne hal.',
+    'form.payerAge.childTitle': 'Er det barnets fødselsdato?',
+    'form.payerAge.childText': 'Den, der betaler, skal være fyldt 18 år. Vi kan flytte navn og fødselsdato til barnet, så du kan udfylde dine egne.',
+    'form.payerAge.childButton': 'Flyt til barnet',
+    'form.payerAge.moved': 'Flyttet til barnet. Udfyld nu dit eget navn og din fødselsdato.',
+    'form.payerAge.youthTitle': 'Junior er til børn under 16 år',
+    'form.payerAge.youthText': 'Er du 16 eller 17, passer Student & Youth. En forælder eller værge på mindst 18 år gennemfører købet.',
     'form.membershipAge.choose_student_youth': 'Du er under 18 år. Skift til student- og ungdomsmedlemskabet. En værge skal gennemføre tilmeldingen.',
     'form.membershipAge.choose_junior': 'Du er under 16 år. Skift til juniormedlemskabet. En forælder eller værge på 18 år skal købe det.',
     'form.membershipAge.switchToJunior': 'Skift til junior',
     'form.membershipAge.juniorUnavailable': 'Juniormedlemskabet findes ikke for denne hal.',
-    'form.membershipAge.student_youth_age': 'Student- og ungdomsmedlemskabet er til 16–20 år. Skift til et voksent medlemskab.',
+    'form.student.declaration': 'Jeg er studerende og kan fremvise et gyldigt studie-ID.*',
+    'form.student.declarationRequired': 'Er du over 20 år, skal du bekræfte, at du er studerende og kan fremvise et gyldigt studie-ID.',
     'form.membershipAge.invalid': 'Angiv fødselsdato.',
     'form.postalCode': 'Postnummer*', 'form.postalCode.placeholder': 'Postnummer', 'form.city': 'By*', 'form.city.placeholder': 'Auto', 'form.city.manualPlaceholder': 'Indtast by',
     'form.email.create': 'E-mail*', 'form.email.create.placeholder': 'Indtast din e-mail', 'form.country': 'Land', 'form.phoneNumber': 'Mobilnummer*',
@@ -10013,7 +10022,7 @@ const translations = {
     'form.member.orderRestarted': 'Ordren starter forfra, fordi barnet blev skiftet.',
     'form.member.continue': 'Fortsæt',
     'form.member.newChild': 'Nyt barn',
-    'form.member.addChild': 'Tilføj barn',
+    'form.member.addChild': 'Gem barn',
     'form.member.adding': 'Tilføjer...',
     'form.member.saveChildFirst': 'Gem barnet først',
     'form.member.onThisOrder': 'På dette medlemskab',
@@ -10483,12 +10492,21 @@ const translations = {
     'form.forgotPassword': 'Forgot password?', 'form.login': 'Log in', 'form.createAccount': 'Create account', 'form.loggedInAs': 'Logged in as', 'form.address': 'Address:',
     'form.firstName': 'First name*', 'form.firstName.placeholder': 'First Name', 'form.lastName': 'Last name*', 'form.lastName.placeholder': 'Last name',
     'form.dateOfBirth': 'Date of birth*', 'form.streetAddress': 'Street and house number*', 'form.streetAddress.placeholder': 'Street and house nr',
-    'form.membershipAge.buyer_under_18': 'You must be 18 to pay for the membership.',
+    'form.membershipAge.buyer_under_18': 'You must be 18 to pay for the membership. Ask a parent or guardian to log in and buy it.',
+    'form.membershipAge.switchToYouth': 'Switch to Student & Youth',
+    'form.membershipAge.youthUnavailable': 'This gym has no student and youth membership.',
+    'form.payerAge.childTitle': 'Is this the child\'s date of birth?',
+    'form.payerAge.childText': 'The person paying must be at least 18. We can move the name and date of birth to the child, so you can enter your own.',
+    'form.payerAge.childButton': 'Move to the child',
+    'form.payerAge.moved': 'Moved to the child. Now enter your own name and date of birth.',
+    'form.payerAge.youthTitle': 'Junior is for children under 16',
+    'form.payerAge.youthText': 'If you are 16 or 17, Student & Youth fits. A parent or guardian aged 18 or over completes the purchase.',
     'form.membershipAge.choose_student_youth': 'You\'re under 18. Switch to the student and youth membership. A guardian has to complete signup.',
     'form.membershipAge.choose_junior': 'You\'re under 16. Switch to the junior membership. A parent or guardian aged 18 has to buy it.',
     'form.membershipAge.switchToJunior': 'Switch to junior',
     'form.membershipAge.juniorUnavailable': 'This gym has no junior membership.',
-    'form.membershipAge.student_youth_age': 'The student and youth membership is for ages 16–20. Switch to an adult membership.',
+    'form.student.declaration': 'I am a student and can present a valid student ID.*',
+    'form.student.declarationRequired': 'If you are over 20, confirm that you are a student and can present a valid student ID.',
     'form.membershipAge.invalid': 'Enter your date of birth.',
     'form.postalCode': 'Postal code*', 'form.postalCode.placeholder': 'Zipcode', 'form.city': 'City*', 'form.city.placeholder': 'Auto', 'form.city.manualPlaceholder': 'Enter city',
     'form.email.create': 'E-mail*', 'form.email.create.placeholder': 'Enter your email', 'form.country': 'Country', 'form.phoneNumber': 'Mobile number*',
@@ -10524,7 +10542,7 @@ const translations = {
     'form.member.orderRestarted': 'The order is starting over because the child changed.',
     'form.member.continue': 'Continue',
     'form.member.newChild': 'New child',
-    'form.member.addChild': 'Add child',
+    'form.member.addChild': 'Save child',
     'form.member.adding': 'Adding...',
     'form.member.saveChildFirst': 'Save the child first',
     'form.member.onThisOrder': 'On this membership',
@@ -10959,12 +10977,21 @@ const translations = {
     'form.forgotPassword': 'Passwort vergessen?', 'form.login': 'Anmelden', 'form.createAccount': 'Konto erstellen', 'form.loggedInAs': 'Angemeldet als', 'form.address': 'Adresse:',
     'form.firstName': 'Vorname*', 'form.firstName.placeholder': 'Vorname', 'form.lastName': 'Nachname*', 'form.lastName.placeholder': 'Nachname',
     'form.dateOfBirth': 'Geburtsdatum*', 'form.streetAddress': 'Straße und Hausnummer*', 'form.streetAddress.placeholder': 'Straße und Hausnummer',
-    'form.membershipAge.buyer_under_18': 'Du musst 18 Jahre alt sein, um die Mitgliedschaft zu bezahlen.',
+    'form.membershipAge.buyer_under_18': 'Du musst 18 Jahre alt sein, um die Mitgliedschaft zu bezahlen. Bitte ein Elternteil oder einen Vormund, sich anzumelden und sie zu kaufen.',
+    'form.membershipAge.switchToYouth': 'Zu Student & Youth wechseln',
+    'form.membershipAge.youthUnavailable': 'Für diese Halle gibt es keine Studenten- und Jugendmitgliedschaft.',
+    'form.payerAge.childTitle': 'Ist das das Geburtsdatum des Kindes?',
+    'form.payerAge.childText': 'Wer bezahlt, muss mindestens 18 Jahre alt sein. Wir können Name und Geburtsdatum zum Kind verschieben, damit du deine eigenen Angaben eintragen kannst.',
+    'form.payerAge.childButton': 'Zum Kind verschieben',
+    'form.payerAge.moved': 'Zum Kind verschoben. Gib jetzt deinen eigenen Namen und dein Geburtsdatum ein.',
+    'form.payerAge.youthTitle': 'Junior ist für Kinder unter 16 Jahren',
+    'form.payerAge.youthText': 'Mit 16 oder 17 passt Student & Youth. Ein Elternteil oder Vormund ab 18 Jahren schließt den Kauf ab.',
     'form.membershipAge.choose_student_youth': 'Du bist unter 18. Wechsle zur Studenten- und Jugendmitgliedschaft. Ein Erziehungsberechtigter muss die Anmeldung abschließen.',
     'form.membershipAge.choose_junior': 'Du bist unter 16. Wechsle zur Juniormitgliedschaft. Ein Elternteil oder Vormund ab 18 Jahren muss sie kaufen.',
     'form.membershipAge.switchToJunior': 'Zu Junior wechseln',
     'form.membershipAge.juniorUnavailable': 'Für diese Halle gibt es keine Juniormitgliedschaft.',
-    'form.membershipAge.student_youth_age': 'Die Studenten- und Jugendmitgliedschaft ist für 16–20 Jahre. Wechsle zu einer Erwachsenenmitgliedschaft.',
+    'form.student.declaration': 'Ich studiere und kann einen gültigen Studierendenausweis vorzeigen.*',
+    'form.student.declarationRequired': 'Wenn du über 20 bist, bestätige, dass du studierst und einen gültigen Studierendenausweis vorzeigen kannst.',
     'form.membershipAge.invalid': 'Gib dein Geburtsdatum an.',
     'form.postalCode': 'Postleitzahl*', 'form.postalCode.placeholder': 'Postleitzahl', 'form.city': 'Stadt*', 'form.city.placeholder': 'Auto', 'form.city.manualPlaceholder': 'Stadt eingeben',
     'form.email.create': 'E-Mail*', 'form.email.create.placeholder': 'Geben Sie Ihre E-Mail ein', 'form.country': 'Land', 'form.phoneNumber': 'Handynummer*',
@@ -11000,7 +11027,7 @@ const translations = {
     'form.member.orderRestarted': 'Die Bestellung startet neu, weil das Kind gewechselt wurde.',
     'form.member.continue': 'Weiter',
     'form.member.newChild': 'Neues Kind',
-    'form.member.addChild': 'Kind hinzufügen',
+    'form.member.addChild': 'Kind speichern',
     'form.member.adding': 'Wird hinzugefügt...',
     'form.member.saveChildFirst': 'Speichere zuerst das Kind',
     'form.member.onThisOrder': 'Auf dieser Mitgliedschaft',
@@ -12742,6 +12769,7 @@ function setupEventListeners() {
     updateCheckoutButton();
   });
 
+  document.getElementById('studentDeclaration')?.addEventListener('change', updateCheckoutButton);
   document.getElementById('guardianDeclaration')?.addEventListener('change', (event) => {
     state.guardianDeclarationSubject = event.target.checked ? guardianDeclarationSubject() : null;
     updateCheckoutButton();
@@ -15620,10 +15648,16 @@ async function handleSaveAccount() {
   }
 }
 
-function setSwitchToJuniorOffer(visible) {
+/** Offer a one-click plan switch under the message: 'junior', 'studentYouth' or null. */
+function setPlanSwitchOffer(kind) {
   const button = document.getElementById('switchToJuniorButton');
   if (!button) return;
-  button.hidden = !visible;
+  button.hidden = !kind;
+  if (!kind) return;
+  const key = kind === 'junior' ? 'form.membershipAge.switchToJunior' : 'form.membershipAge.switchToYouth';
+  button.dataset.action = kind === 'junior' ? 'switch-to-junior' : 'switch-to-youth';
+  button.setAttribute('data-i18n-key', key);
+  button.textContent = t(key);
 }
 
 function showSaveAccountMessage(message, type = 'success') {
@@ -15635,7 +15669,7 @@ function showSaveAccountMessage(message, type = 'success') {
   else messageDiv.textContent = message;
   messageDiv.className = `save-account-message ${type}`;
   messageDiv.style.display = 'block';
-  setSwitchToJuniorOffer(false);
+  setPlanSwitchOffer(null);
   
   // Auto-hide success messages after 5 seconds
   if (type === 'success') {
@@ -17881,7 +17915,17 @@ function handleGlobalClick(event) {
     }
     case 'switch-to-junior': {
       event.preventDefault();
-      switchToJuniorMembership();
+      switchMembershipKind('junior');
+      break;
+    }
+    case 'switch-to-youth': {
+      event.preventDefault();
+      switchMembershipKind('studentYouth');
+      break;
+    }
+    case 'move-payer-to-child': {
+      event.preventDefault();
+      movePayerDetailsToChild();
       break;
     }
     case 'pick-existing-member': {
@@ -22499,7 +22543,6 @@ const MEMBERSHIP_AGE_FALLBACKS = {
   buyer_under_18: 'Du skal være 18 år for at betale for medlemskabet.',
   choose_student_youth: 'Du er under 18 år. Skift til student- og ungdomsmedlemskabet. En værge skal gennemføre tilmeldingen.',
   choose_junior: 'Du er under 16 år. Skift til juniormedlemskabet. En forælder eller værge på 18 år skal købe det.',
-  student_youth_age: 'Student- og ungdomsmedlemskabet er til 16–20 år. Skift til et voksent medlemskab.',
   invalid: 'Angiv fødselsdato.',
 };
 
@@ -23465,6 +23508,7 @@ function refreshMemberCopy() {
     }
   }
   syncGuardianDeclaration();
+  updatePayerAgeNotice();
   const both = memberBlockIsVisible() && createSectionIsVisible();
   const payerFirst = juniorAwaitingPayer() && createSectionIsVisible();
   const buyerStep = document.getElementById('buyerRoleStep');
@@ -23544,9 +23588,7 @@ function placeMemberForm(show, afterPayer) {
 
 function juniorAwaitingPayer() {
   if (selectedJuniorStatus() !== 'junior' || state.guardianHandoffActive === true) return false;
-  if (isUserAuthenticated() && state.customerId != null) return false;
-  const route = routeCurrentMembership();
-  return !(route?.action === 'block' && route.reason === 'buyer_under_18');
+  return !(isUserAuthenticated() && state.customerId != null);
 }
 
 function setMemberAwaitingPayer(form, awaiting) {
@@ -24233,6 +24275,82 @@ function setJuniorRoleLabels(show) {
   }
 }
 
+/** A child's birth date in the payer form: 'child' (under 16), 'youth' (16-17) or null. */
+function payerAgeProblem() {
+  if (!juniorAwaitingPayer() || !createSectionIsVisible()) return null;
+  const birth = normalizeBuyerBirthDate(document.getElementById('dateOfBirth')?.value || '');
+  const age = birth ? ageInYears(birth, getTodayLocalDateString()) : null;
+  if (age == null || age < 0 || age >= 18) return null;
+  return age < 16 ? 'child' : 'youth';
+}
+
+function updatePayerAgeNotice() {
+  const notice = document.getElementById('payerAgeNotice');
+  if (!notice) return;
+  const problem = payerAgeProblem();
+  notice.hidden = !problem;
+  if (!problem) return;
+  document.getElementById('payerAgeTitle').textContent = t(`form.payerAge.${problem}Title`);
+  document.getElementById('payerAgeText').textContent = t(`form.payerAge.${problem}Text`);
+  const button = document.getElementById('payerAgeButton');
+  button.dataset.action = problem === 'child' ? 'move-payer-to-child' : 'switch-to-youth';
+  button.textContent = t(problem === 'child' ? 'form.payerAge.childButton' : 'form.membershipAge.switchToYouth');
+}
+
+function focusPayerAgeNotice() {
+  const message = document.getElementById('saveAccountMessage');
+  if (message) message.style.display = 'none';
+  document.getElementById('payerAgeNotice')?.scrollIntoView({ block: 'center' });
+  document.getElementById('payerAgeButton')?.focus({ preventScroll: true });
+}
+
+/** The child's details were typed in the payer form. Move them; address, contact and password stay. */
+function movePayerDetailsToChild() {
+  [['firstName', 'memberFirstName'], ['lastName', 'memberLastName'], ['dateOfBirth', 'memberDateOfBirth']]
+    .forEach(([from, to]) => {
+      const source = document.getElementById(from);
+      const target = document.getElementById(to);
+      if (!source || !target) return;
+      target.value = source.value.trim();
+      source.value = '';
+    });
+  clearAccountConsents();
+  // Opens the new-child form, already filled in, once the payer is logged in.
+  state.addingMember = true;
+  updateMemberFormVisibility();
+  checkSaveAccountButtonState();
+  showToast(t('form.payerAge.moved'), 'info');
+  document.getElementById('firstName')?.focus();
+}
+
+/** Student & Youth is for ages 16-20, or older with a student ID. */
+function studentDeclarationRequired() {
+  if (!isGuardianFlowPlan()) return false;
+  if (routeCurrentMembership()?.action !== 'student_id_required') return false;
+  // A half-typed birth year reads as an age in the hundreds.
+  const birth = isBuyerFormHidden()
+    ? loggedInBuyerBirthDate()
+    : normalizeBuyerBirthDate(document.getElementById('dateOfBirth')?.value || '');
+  return ageInYears(birth, getTodayLocalDateString()) <= 120;
+}
+
+function studentDeclarationMissing() {
+  return studentDeclarationRequired() && !document.getElementById('studentDeclaration')?.checked;
+}
+
+/** Never stored: every purchase needs a fresh confirmation. */
+function syncStudentDeclaration() {
+  const box = document.getElementById('studentDeclaration');
+  const row = document.getElementById('studentDeclarationRow');
+  const text = document.getElementById('studentDeclarationText');
+  if (!box || !row || !text) return;
+  const required = studentDeclarationRequired();
+  if (!required) box.checked = false;
+  row.hidden = !required;
+  box.required = required;
+  text.textContent = t('form.student.declaration');
+}
+
 function membershipAgeMessage(reason) {
   const fallback = MEMBERSHIP_AGE_FALLBACKS[reason] || MEMBERSHIP_AGE_FALLBACKS.invalid;
   return t(`form.membershipAge.${reason}`, fallback);
@@ -24246,7 +24364,8 @@ function blockMembershipAgeGate(surface) {
   if (!isGuardianFlowPlan()) return false;
 
   const route = routeCurrentMembership();
-  if (!route || route.action === 'continue' || route.action === 'junior_member_form') {
+  // student_id_required is handled by the checkbox in the cart, see validateForm.
+  if (!route || ['continue', 'junior_member_form', 'student_id_required'].includes(route.action)) {
     return false;
   }
 
@@ -24258,13 +24377,19 @@ function blockMembershipAgeGate(surface) {
     }
   }
 
+  if (surface === 'saveAccount' && payerAgeProblem()) {
+    updatePayerAgeNotice();
+    focusPayerAgeNotice();
+    return true;
+  }
+
   const reason = route.action === 'guardian_handoff' ? 'buyer_under_18' : (route.reason || 'invalid');
   const message = membershipAgeMessage(reason);
-  const offerJunior = reason === 'choose_junior';
+  const offer = { choose_junior: 'junior', choose_student_youth: 'studentYouth' }[reason] || null;
 
-  if (surface === 'saveAccount' || offerJunior) {
+  if (surface === 'saveAccount' || offer) {
     showSaveAccountMessage(message, 'error');
-    setSwitchToJuniorOffer(offerJunior);
+    setPlanSwitchOffer(offer);
     showToast(message, 'error');
     if (surface !== 'saveAccount') {
       setCheckoutLoadingState(false);
@@ -24282,28 +24407,32 @@ function blockMembershipAgeGate(surface) {
   return true;
 }
 
-function juniorPlanFromPool(products, category) {
-  const product = (products || []).find((item) => item && productKind(item) === 'junior');
+function planFromPool(products, category, kind) {
+  // Stay on Single Gym when switching from Single Gym, and off it otherwise.
+  const isSingleGym = (item) => /single\s*gym/i.test(String(item?.name || ''));
+  const wantSingleGym = isSingleGym(resolveSelectedAccessProduct());
+  const matches = (products || []).filter((item) => item && productKind(item) === kind);
+  const product = matches.find((item) => isSingleGym(item) === wantSingleGym) || matches[0];
   if (!product || product.id == null) return null;
   return { product, category, planId: `${category}-${product.id}` };
 }
 
-function findJuniorSwitchTarget() {
+function findSwitchTarget(kind) {
   const onCampaign = typeof state.membershipPlanId === 'string' && state.membershipPlanId.startsWith('campaign-');
   const pools = onCampaign
     ? [['campaign', state.campaignSubscriptions], ['membership', state.subscriptions]]
     : [['membership', state.subscriptions], ['campaign', state.campaignSubscriptions]];
   for (const [category, products] of pools) {
-    const target = juniorPlanFromPool(products, category);
+    const target = planFromPool(products, category, kind);
     if (target) return target;
   }
   return null;
 }
 
-function switchToJuniorMembership() {
-  const target = findJuniorSwitchTarget();
+function switchMembershipKind(kind) {
+  const target = findSwitchTarget(kind);
   if (!target) {
-    showToast(t('form.membershipAge.juniorUnavailable', 'Juniormedlemskabet findes ikke for denne hal.'), 'error');
+    showToast(t(kind === 'junior' ? 'form.membershipAge.juniorUnavailable' : 'form.membershipAge.youthUnavailable'), 'error');
     return;
   }
   if (String(state.membershipPlanId) === target.planId) return;
@@ -24327,7 +24456,7 @@ function switchToJuniorMembership() {
   state.valueCardQuantities?.clear();
 
   if ((previousProductId && String(previousProductId) !== String(target.product.id)) || (previousPlanId && previousPlanId !== target.planId)) {
-    resetOrderStateForProductChange('junior-switch');
+    resetOrderStateForProductChange(`${kind}-switch`);
   }
   updateMemberFormVisibility();
   updateCartSummary();
@@ -24345,7 +24474,7 @@ function switchToJuniorMembership() {
   if (!blockMembershipAgeGate('saveAccount')) {
     const messageDiv = document.getElementById('saveAccountMessage');
     if (messageDiv) messageDiv.style.display = 'none';
-    setSwitchToJuniorOffer(false);
+    setPlanSwitchOffer(null);
   }
 }
 
@@ -31171,6 +31300,12 @@ function validateForm(animate = false) {
     }
   }
 
+  if (studentDeclarationMissing()) {
+    isValid = false;
+    errors.push(t('form.student.declarationRequired'));
+    if (animate) document.querySelector('.consents-section')?.classList.add('error');
+  }
+
   if (guardianDeclarationRequired() && !document.getElementById('guardianDeclaration')?.checked) {
     const message = t('form.guardian.declarationRequired');
     isValid = false;
@@ -31398,6 +31533,7 @@ function updateCheckoutButton() {
     DOM.termsConsent = document.getElementById('termsConsent');
   }
   
+  syncStudentDeclaration();
   const isAuthenticated = isUserAuthenticated();
   
   // For logged-in users, privacy consent is assumed (they already have an account)
@@ -31422,7 +31558,7 @@ function updateCheckoutButton() {
   const hasProduct = hasMembership || hasPunchCards || hasAddons;
   const declarationAccepted = !guardianDeclarationRequired()
     || document.getElementById('guardianDeclaration')?.checked === true;
-  DOM.checkoutBtn.disabled = !(privacyAccepted && termsAccepted && declarationAccepted && hasProduct);
+  DOM.checkoutBtn.disabled = !(privacyAccepted && termsAccepted && declarationAccepted && !studentDeclarationMissing() && hasProduct);
   const { isFreeTrialSelected, isZeroTotal, isFreeFlow } = applyFreeFlowCartUi();
   
   const consentsSection = document.querySelector('.consents-section');

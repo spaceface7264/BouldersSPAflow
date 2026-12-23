@@ -39,7 +39,8 @@ test('membership age routes', () => {
   assert.deepEqual(membershipAgeRoute({ buyerAge: 17, productKind: 'studentYouth' }), { action: 'guardian_handoff' });
   assert.deepEqual(membershipAgeRoute({ buyerAge: 19, productKind: 'studentYouth' }), { action: 'continue' });
   assert.deepEqual(membershipAgeRoute({ buyerAge: 15, productKind: 'studentYouth' }), { action: 'block', reason: 'choose_junior' });
-  assert.deepEqual(membershipAgeRoute({ buyerAge: 21, productKind: 'studentYouth' }), { action: 'block', reason: 'student_youth_age' });
+  assert.deepEqual(membershipAgeRoute({ buyerAge: 20, productKind: 'studentYouth' }), { action: 'continue' });
+  assert.deepEqual(membershipAgeRoute({ buyerAge: 21, productKind: 'studentYouth' }), { action: 'student_id_required' });
   assert.deepEqual(membershipAgeRoute({ buyerAge: 17, productKind: 'adult' }), { action: 'block', reason: 'choose_student_youth' });
   assert.deepEqual(membershipAgeRoute({ buyerAge: 15, productKind: 'adult' }), { action: 'block', reason: 'choose_junior' });
   assert.deepEqual(membershipAgeRoute({ buyerAge: 30, productKind: 'adult' }), { action: 'continue' });

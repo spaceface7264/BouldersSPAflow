@@ -938,6 +938,11 @@
                                      <input type="date" id="dateOfBirth" name="dateOfBirth" class="date-input" data-api-field="customer.dateOfBirth" required>
                                      
                                  </div>
+                                 <div class="payer-age-notice" id="payerAgeNotice" role="status" hidden>
+                                     <p class="payer-age-title" id="payerAgeTitle"></p>
+                                     <p class="payer-age-text" id="payerAgeText"></p>
+                                     <button type="button" class="payer-age-button" id="payerAgeButton"></button>
+                                 </div>
                              </div>
                              
                             <div class="create-address-fields">
@@ -1088,7 +1093,7 @@
                                         <p class="member-email-hint" data-i18n-key="form.member.emailOwn">E-mailen skal være den unges egen, ikke værgens.</p>
                                         <div class="error-message" id="memberEmailError"></div>
                                     </div>
-                                    <button type="button" class="existing-member-option member-add-child" id="addChildButton" data-action="add-child" data-i18n-key="form.member.addChild">Tilføj barn</button>
+                                    <button type="button" class="existing-member-option member-add-child" id="addChildButton" data-action="add-child" data-i18n-key="form.member.addChild">Gem barn</button>
                                     </div>
                                     <div class="form-group" id="juniorFormActions"></div>
                                 </div>
@@ -1228,7 +1233,12 @@
                                 
                                 <!-- Consents -->
                                 <div class="consents-section">
-                                    <label class="consent-checkbox guardian-declaration" id="guardianDeclarationRow" hidden>
+                                    <label class="consent-checkbox cart-declaration" id="studentDeclarationRow" hidden>
+                                        <input type="checkbox" id="studentDeclaration">
+                                        <span class="checkmark"></span>
+                                        <span class="consent-text" id="studentDeclarationText"></span>
+                                    </label>
+                                    <label class="consent-checkbox cart-declaration" id="guardianDeclarationRow" hidden>
                                         <input type="checkbox" id="guardianDeclaration">
                                         <span class="checkmark"></span>
                                         <span class="consent-text" id="guardianDeclarationText"></span>

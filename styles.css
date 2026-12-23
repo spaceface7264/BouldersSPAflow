@@ -7410,6 +7410,52 @@ body.blackweek-flow .bw-cart-note {
     color: white;
 }
 
+.payer-age-notice {
+    margin-top: 12px;
+    padding: 16px;
+    border: 1px solid rgba(244, 1, 245, 0.4);
+    border-radius: 8px;
+    background: rgba(244, 1, 245, 0.08);
+}
+
+.payer-age-notice[hidden] {
+    display: none;
+}
+
+.payer-age-title {
+    margin: 0 0 4px;
+    color: #fff;
+    font-weight: 700;
+}
+
+.payer-age-text {
+    margin: 0 0 12px;
+    color: #E5E7EB;
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+}
+
+.payer-age-button {
+    min-height: 44px;
+    padding: 0 20px;
+    border: 0;
+    border-radius: 8px;
+    background: #fff;
+    color: #111;
+    font-size: var(--font-size-sm);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.payer-age-button:hover {
+    background: #f3f4f6;
+}
+
+.payer-age-button:focus-visible {
+    outline: 2px solid #F401F5;
+    outline-offset: 2px;
+}
+
 .switch-to-junior-button {
     display: block;
     width: 100%;
@@ -10154,17 +10200,17 @@ body.firstclimb-flow .summary-edit-btn {
 }
 
 /* No links in this text, so the whole row can be the click target */
-.guardian-declaration {
+.cart-declaration {
     align-items: flex-start;
     margin-bottom: 12px;
     pointer-events: auto;
 }
 
-.guardian-declaration[hidden] {
+.cart-declaration[hidden] {
     display: none;
 }
 
-.guardian-declaration .checkmark {
+.cart-declaration .checkmark {
     margin-top: 2px;
 }
 
