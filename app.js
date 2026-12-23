@@ -82,7 +82,11 @@ const posthogCheckoutLogger = {
 };
 
 // Consent can arrive after login.
-onPostHogStart(() => identifyAuthenticatedCustomer());
+onPostHogStart(() => {
+  // Withdrawing consent reset PostHog, so identify again.
+  posthogIdentifiedCustomerId = null;
+  identifyAuthenticatedCustomer();
+});
 
 const posthogCapturedPurchaseOrderIds = new Set();
 let posthogIdentifiedCustomerId = null;
@@ -15144,6 +15148,11 @@ function stopCheckoutForMemberBlock() {
 async function syncCustomerAfterLogin(response, email = null) {
   const username = (response?.data ?? response)?.username || getTokenMetadata()?.username;
   const customerId = username && !looksLikeEmail(String(username)) ? username : undefined;
+  if (customerId == null || String(customerId) !== String(state.customerId)) {
+    state.customerId = null;
+    state.authenticatedCustomer = null;
+    state.authenticatedEmail = null;
+  }
   await syncAuthenticatedCustomerState(customerId, email);
 }
 
@@ -15950,6 +15959,7 @@ function handleLogout() {
   hideCartNotice();
   clearMemberFields();
   clearMemberFieldErrors();
+  state.memberEmailWarning = null;
   state.addonIds.clear();
   state.valueCardQuantities.clear();
   state.createdEmails.clear();
@@ -23140,7 +23150,6 @@ async function lookupMemberBirthDate(memberId) {
   const known = (state.existingMembers || []).find((person) => String(person.id) === String(memberId))?.birthDate;
   if (known) return known;
   if (!memberBirthDateLookups.has(memberId)) {
-    let birthDate = null;
     try {
       const customer = await requestJson({
         url: buildApiUrl({
@@ -23150,11 +23159,12 @@ async function lookupMemberBirthDate(memberId) {
         }),
         headers: bearerHeaders(),
       });
-      birthDate = normalizeBuyerBirthDate(customer?.birthDate) || null;
+      memberBirthDateLookups.set(memberId, normalizeBuyerBirthDate(customer?.birthDate) || null);
     } catch (error) {
+      // Not remembered, so the next checkout tries again.
       devWarn('[member] Could not look up the birth date:', error);
+      return null;
     }
-    memberBirthDateLookups.set(memberId, birthDate);
   }
   return memberBirthDateLookups.get(memberId);
 }
@@ -23318,9 +23328,11 @@ async function ensureMemberCustomerOnce() {
   // BRP matches on email, so a typo can point at somebody else. Going to checkout again with
   // the same email confirms it; a retry within the same click does not.
   const warned = state.memberEmailWarning;
-  const confirmed = warned?.email === form.email.toLowerCase() && warned.click !== checkoutClicks;
+  const confirmed = warned?.email === form.email.toLowerCase()
+    && warned.payerId === payerId
+    && warned.click !== checkoutClicks;
   if (created.created === false && form.email && !confirmed) {
-    state.memberEmailWarning = { email: form.email.toLowerCase(), click: checkoutClicks };
+    state.memberEmailWarning = { email: form.email.toLowerCase(), payerId, click: checkoutClicks };
     const message = t('form.member.emailInUse')
       .replaceAll('{email}', () => form.email)
       .replaceAll('{name}', () => form.firstName);
