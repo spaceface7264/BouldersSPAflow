@@ -67,7 +67,7 @@ import {
 import { memberAgeStatus } from './utils/memberCopy.js';
 import { sanitizeHTML } from './sanitize.js';
 import confetti from 'canvas-confetti';
-import posthog, { isPostHogEnabled } from './posthog.js';
+import posthog, { isPostHogEnabled, onPostHogStart } from './posthog.js';
 
 function capturePostHog(event, properties = {}) {
   if (isPostHogEnabled) posthog.capture(event, properties);
@@ -80,6 +80,9 @@ const posthogCheckoutLogger = {
     }
   },
 };
+
+// Consent can arrive after login.
+onPostHogStart(() => identifyAuthenticatedCustomer());
 
 const posthogCapturedPurchaseOrderIds = new Set();
 let posthogIdentifiedCustomerId = null;
@@ -122,6 +125,7 @@ const CREATED_EMAILS_STORAGE_KEY = 'boulders_created_emails';
 /** Checkout order/customer snapshots survive the redirect to the payment portal. */
 const CHECKOUT_ORDER_STORAGE_KEY = 'boulders_checkout_order';
 const CHECKOUT_MEMBER_STORAGE_KEY = 'boulders_checkout_member';
+const CREATED_MEMBERS_STORAGE_KEY = 'boulders_created_members';
 const CHECKOUT_CUSTOMER_STORAGE_KEY = 'boulders_checkout_customer';
 
 /** Consent checkboxes persist so a returning user doesn't re-tick them. */
@@ -3487,6 +3491,7 @@ class AuthAPI {
       sessionStorage.removeItem(CHECKOUT_CUSTOMER_STORAGE_KEY);
       sessionStorage.removeItem(CHECKOUT_ORDER_STORAGE_KEY);
       sessionStorage.removeItem(CHECKOUT_MEMBER_STORAGE_KEY);
+      sessionStorage.removeItem(CREATED_MEMBERS_STORAGE_KEY);
     } catch (error) {
       console.warn('[Step 6] Could not clear tokens from sessionStorage:', error);
     }
@@ -9975,6 +9980,8 @@ const translations = {
     'form.membershipAge.buyer_under_18': 'Du skal være 18 år for at betale for medlemskabet. Bed en forælder eller værge om at logge ind og købe det.',
     'form.membershipAge.switchToYouth': 'Skift til Student & Youth',
     'form.membershipAge.youthUnavailable': 'Student- og ungdomsmedlemskabet findes ikke for denne hal.',
+    'form.membershipAge.loggedInUnder18': 'Du skal være 18 år for at købe. Log ud, og bed en forælder eller værge om at købe {plan} til dig fra deres egen konto.',
+    'form.member.emailInUse': 'Der findes allerede en profil med {email}. Tilhører den {name}, så gå til kassen igen. Ellers skal du rette e-mailen.',
     'form.payerAge.childTitle': 'Er det barnets fødselsdato?',
     'form.payerAge.childText': 'Den, der betaler, skal være fyldt 18 år. Vi kan flytte navn og fødselsdato til barnet, så du kan udfylde dine egne.',
     'form.payerAge.childButton': 'Flyt til barnet',
@@ -10498,6 +10505,8 @@ const translations = {
     'form.membershipAge.buyer_under_18': 'You must be 18 to pay for the membership. Ask a parent or guardian to log in and buy it.',
     'form.membershipAge.switchToYouth': 'Switch to Student & Youth',
     'form.membershipAge.youthUnavailable': 'This gym has no student and youth membership.',
+    'form.membershipAge.loggedInUnder18': 'You must be 18 to buy. Log out and ask a parent or guardian to buy {plan} for you from their own account.',
+    'form.member.emailInUse': 'There is already a profile with {email}. If it belongs to {name}, go to checkout again. Otherwise, correct the email.',
     'form.payerAge.childTitle': 'Is this the child\'s date of birth?',
     'form.payerAge.childText': 'The person paying must be at least 18. We can move the name and date of birth to the child, so you can enter your own.',
     'form.payerAge.childButton': 'Move to the child',
@@ -10986,6 +10995,8 @@ const translations = {
     'form.membershipAge.buyer_under_18': 'Du musst 18 Jahre alt sein, um die Mitgliedschaft zu bezahlen. Bitte ein Elternteil oder einen Vormund, sich anzumelden und sie zu kaufen.',
     'form.membershipAge.switchToYouth': 'Zu Student & Youth wechseln',
     'form.membershipAge.youthUnavailable': 'Für diese Halle gibt es keine Studenten- und Jugendmitgliedschaft.',
+    'form.membershipAge.loggedInUnder18': 'Du musst 18 Jahre alt sein, um zu kaufen. Melde dich ab und bitte ein Elternteil oder einen Vormund, {plan} über das eigene Konto für dich zu kaufen.',
+    'form.member.emailInUse': 'Es gibt bereits ein Profil mit {email}. Gehört es {name}, geh erneut zur Kasse. Korrigiere sonst die E-Mail.',
     'form.payerAge.childTitle': 'Ist das das Geburtsdatum des Kindes?',
     'form.payerAge.childText': 'Wer bezahlt, muss mindestens 18 Jahre alt sein. Wir können Name und Geburtsdatum zum Kind verschieben, damit du deine eigenen Angaben eintragen kannst.',
     'form.payerAge.childButton': 'Zum Kind verschieben',
@@ -15657,6 +15668,20 @@ async function handleSaveAccount() {
   }
 }
 
+/** A lasting message above the checkout button, visible whether or not the buyer is logged in. */
+function showCartNotice(message) {
+  const notice = document.getElementById('cartNotice');
+  if (!notice) return;
+  notice.textContent = message;
+  notice.hidden = false;
+  notice.scrollIntoView({ block: 'nearest' });
+}
+
+function hideCartNotice() {
+  const notice = document.getElementById('cartNotice');
+  if (notice) notice.hidden = true;
+}
+
 /** Offer a one-click plan switch under the message: 'junior', 'studentYouth' or null. */
 function setPlanSwitchOffer(kind) {
   const button = document.getElementById('switchToJuniorButton');
@@ -15895,6 +15920,12 @@ function handleLogout() {
   state.selectedProductId = null;
   state.membershipPlanId = null;
   clearStoredJuniorMember();
+  hideCartNotice();
+  ['memberFirstName', 'memberLastName', 'memberDateOfBirth', 'memberEmail'].forEach((id) => {
+    const field = document.getElementById(id);
+    if (field) field.value = '';
+  });
+  clearMemberFieldErrors();
   state.addonIds.clear();
   state.valueCardQuantities.clear();
   state.createdEmails.clear();
@@ -19371,7 +19402,15 @@ async function handleApplyDiscount() {
         }
 
         await loadBusinessUnitSignupSettings(state.selectedBusinessUnit);
+        await ensureBuyerBirthDate();
         if (blockMembershipAgeGate('checkout')) {
+          endApplyDiscountLoading();
+          return;
+        }
+        // Creating the order also creates a new child in BRP, with parental consent.
+        if (memberNeedsDeclaration()) {
+          document.querySelector('.consents-section')?.classList.add('error');
+          showDiscountError(t('form.guardian.declarationRequired'));
           endApplyDiscountLoading();
           return;
         }
@@ -22577,6 +22616,19 @@ function loggedInBuyerBirthDate() {
   return normalizeBuyerBirthDate(customer.birthDate) || normalizeBuyerBirthDate(customer.dateOfBirth);
 }
 
+/** Fetch the profile again before an age check when the birth date is missing. */
+async function ensureBuyerBirthDate() {
+  if (!isUserAuthenticated() || state.customerId == null || loggedInBuyerBirthDate()) return;
+  try {
+    const customer = await authAPI.getCustomer(state.customerId);
+    if (customer?.birthDate || customer?.dateOfBirth) {
+      state.authenticatedCustomer = { ...(state.authenticatedCustomer || {}), ...customer };
+    }
+  } catch (error) {
+    devWarn('[signup] Could not refresh the birth date:', error);
+  }
+}
+
 function isBuyerFormHidden() {
   const createSection = document.querySelector('[data-auth-section="create"]');
   if (createSection && createSection.style.display === 'none') return true;
@@ -22597,6 +22649,10 @@ function routeCurrentMembership() {
     : normalizeBuyerBirthDate(dateField.value);
   const buyerAge = ageInYears(birthDate, getTodayLocalDateString());
   const kind = productKind(resolveSelectedAccessProduct());
+  // A logged-in customer has no birth date field to fill in, so an unknown age must not block them.
+  if (buyerAge == null && isUserAuthenticated() && (!dateField || isBuyerFormHidden())) {
+    return { action: kind === 'junior' ? 'junior_member_form' : 'continue' };
+  }
   if (state.guardianHandoffActive && kind === 'studentYouth') {
     if (buyerAge == null) return { action: 'block', reason: 'invalid' };
     if (buyerAge < 18) return { action: 'block', reason: 'buyer_under_18' };
@@ -22716,6 +22772,27 @@ function readStoredMember() {
   } catch (error) {
     devWarn('[member] Could not read checkout member:', error);
     return null;
+  }
+}
+
+/**
+ * People created in BRP this session, by payer, name and birth date. Kept until logout, also
+ * when the plan is picked again, so a retry after a failed payment does not create them twice.
+ */
+function readCreatedMembers() {
+  try {
+    return JSON.parse(sessionStorage.getItem(CREATED_MEMBERS_STORAGE_KEY) || '{}') || {};
+  } catch (error) {
+    devWarn('[member] Could not read created members:', error);
+    return {};
+  }
+}
+
+function rememberCreatedIdentity(identity, memberId) {
+  try {
+    sessionStorage.setItem(CREATED_MEMBERS_STORAGE_KEY, JSON.stringify({ ...readCreatedMembers(), [identity]: memberId }));
+  } catch (error) {
+    devWarn('[member] Could not store the created member:', error);
   }
 }
 
@@ -23025,6 +23102,54 @@ async function ensureMemberCustomer() {
   }
 }
 
+/** True when a new person would be created without the guardian having confirmed anything. */
+function memberNeedsDeclaration() {
+  if (!guardianDeclarationRequired() || document.getElementById('guardianDeclaration')?.checked) return false;
+  return state.pickedMemberId == null || Number(state.pickedMemberId) === PENDING_MEMBER_ID;
+}
+
+const memberBirthDateLookups = new Map();
+
+/** People already on the account come without a birth date. BRP may refuse the lookup: then null. */
+async function lookupMemberBirthDate(memberId) {
+  const known = (state.existingMembers || []).find((person) => String(person.id) === String(memberId))?.birthDate;
+  if (known) return known;
+  if (!memberBirthDateLookups.has(memberId)) {
+    let birthDate = null;
+    try {
+      const customer = await requestJson({
+        url: buildApiUrl({
+          baseUrl: authAPI.baseUrl,
+          useProxy: authAPI.useProxy,
+          path: `/api/ver3/customers/${memberId}`,
+        }),
+        headers: bearerHeaders(),
+      });
+      birthDate = normalizeBuyerBirthDate(customer?.birthDate) || null;
+    } catch (error) {
+      devWarn('[member] Could not look up the birth date:', error);
+    }
+    memberBirthDateLookups.set(memberId, birthDate);
+  }
+  return memberBirthDateLookups.get(memberId);
+}
+
+/** Use this BRP customer for the new person in the form. */
+function adoptMember({ payerId, memberId, identity, birthDate }) {
+  state.memberBirthDate = birthDate;
+  if (Number(state.pickedMemberId) === PENDING_MEMBER_ID) {
+    state.existingMembers = (state.existingMembers || [])
+      .filter((person) => Number(person.id) !== Number(memberId))
+      .map((person) => (Number(person.id) === PENDING_MEMBER_ID ? { ...person, id: memberId } : person));
+    state.pickedMemberId = memberId;
+    renderExistingMembers(state.existingMembers);
+  }
+  writeStoredMember({ payerId, memberId, memberKey: currentMemberKey() });
+  rememberCreatedIdentity(identity, memberId);
+  clearMemberBlock();
+  return memberId;
+}
+
 async function ensureMemberCustomerOnce() {
   const mode = otherPayerMode();
   const payerId = Number(state.customerId);
@@ -23058,6 +23183,13 @@ async function ensureMemberCustomerOnce() {
     if (blocking) {
       notifyMemberBlock(memberBlockMessage(blocking));
       return null;
+    }
+    if (mode === 'junior') {
+      const age = ageInYears(await lookupMemberBirthDate(memberId), getTodayLocalDateString());
+      if (age != null && age >= 16) {
+        notifyMemberBlock(t('form.member.under16', 'Junior er til børn under 16 år.'));
+        return null;
+      }
     }
     writeStoredMember({ payerId, memberId, memberKey: key });
     clearMemberBlock();
@@ -23098,6 +23230,22 @@ async function ensureMemberCustomerOnce() {
       ? t('form.member.emailOwn', 'E-mailen skal være den unges egen, ikke værgens.')
       : t('form.member.ownEmail', 'Barnets e-mail skal være barnets egen.'));
     return null;
+  }
+
+  if (memberNeedsDeclaration()) {
+    notifyMemberBlock(t('form.guardian.declarationRequired'));
+    return null;
+  }
+
+  const identity = memberKey({ payerId, ...form });
+  const createdEarlier = readCreatedMembers()[identity];
+  if (createdEarlier != null) {
+    const blocking = mode === 'junior' ? memberBlockingMembership({ id: createdEarlier, createdThisSession: true }) : null;
+    if (blocking) {
+      notifyMemberBlock(memberBlockMessage(blocking));
+      return null;
+    }
+    return adoptMember({ payerId, memberId: createdEarlier, identity, birthDate: form.birthDate });
   }
 
   let phone = null;
@@ -23142,17 +23290,17 @@ async function ensureMemberCustomerOnce() {
     return null;
   }
   originalConsoleLog('[other-payer] otheruser', { id: memberId, created: created?.created === true, mode });
-  state.memberBirthDate = form.birthDate;
-  if (Number(state.pickedMemberId) === PENDING_MEMBER_ID) {
-    state.existingMembers = (state.existingMembers || []).map((person) => (
-      Number(person.id) === PENDING_MEMBER_ID ? { ...person, id: memberId } : person
-    ));
-    state.pickedMemberId = memberId;
-    renderExistingMembers(state.existingMembers);
+  // BRP matches on email, so a typo can point at somebody else. Ask once per email.
+  if (created.created === false && form.email && state.confirmedMemberEmail !== form.email.toLowerCase()) {
+    state.confirmedMemberEmail = form.email.toLowerCase();
+    const message = t('form.member.emailInUse')
+      .replaceAll('{email}', () => form.email)
+      .replaceAll('{name}', () => form.firstName);
+    notifyMemberBlock(message);
+    showCartNotice(message);
+    return null;
   }
-  writeStoredMember({ payerId, memberId, memberKey: currentMemberKey() });
-  clearMemberBlock();
-  return memberId;
+  return adoptMember({ payerId, memberId, identity, birthDate: form.birthDate });
 }
 
 function memberBlockIsVisible() {
@@ -23444,7 +23592,8 @@ function syncMemberFieldVisibility() {
       }
       if (ageEl) ageEl.hidden = true;
       if (edit) {
-        edit.hidden = false;
+        // Once created in BRP the person can no longer be edited here.
+        edit.hidden = picked && Number(state.pickedMemberId) !== PENDING_MEMBER_ID;
         edit.dataset.action = 'edit-handoff-member';
       }
     } else if (picked || savedCollapsed) {
@@ -23943,6 +24092,13 @@ function pickExistingMember(memberId, birthDate, firstName, lastName) {
   state.memberBirthDate = birth || null;
   const field = document.getElementById('memberDateOfBirth');
   if (field) field.value = birth;
+  if (state.pickedMemberId === PENDING_MEMBER_ID) {
+    // The child is created from the form fields, so drop edits that were cancelled.
+    const first = document.getElementById('memberFirstName');
+    const last = document.getElementById('memberLastName');
+    if (first) first.value = state.pickedMemberFirstName;
+    if (last) last.value = state.pickedMemberLastName;
+  }
   clearMemberFieldErrors();
   renderExistingMembers(state.existingMembers);
   refreshMemberCopy();
@@ -24022,6 +24178,14 @@ async function addChildFromForm() {
 }
 
 function editHandoffMember() {
+  hideCartNotice();
+  // A saved but not yet created person counts as picked, which keeps the fields hidden.
+  if (Number(state.pickedMemberId) === PENDING_MEMBER_ID) {
+    state.pickedMemberId = null;
+    state.pickedMemberFirstName = null;
+    state.pickedMemberLastName = null;
+    clearSavedMemberCollapse();
+  }
   state.editingHandoffMember = true;
   syncMemberFieldVisibility();
   document.getElementById('memberFirstName')?.focus();
@@ -24050,6 +24214,7 @@ function beginGuardianHandoff() {
   write('firstName', '');
   write('lastName', '');
   write('dateOfBirth', '');
+  write('phoneNumber', '');
   clearAccountConsents();
   clearGuardianDeclaration();
   state.guardianHandoffActive = true;
@@ -24151,6 +24316,7 @@ async function handleSaveMember() {
       }
       state.savedMemberCollapsed = true;
       state.editingSavedMember = false;
+      state.editingHandoffMember = false;
       state.addingMember = false;
       renderExistingMembers(state.existingMembers);
     } else {
@@ -24425,6 +24591,18 @@ function blockMembershipAgeGate(surface) {
   const message = membershipAgeMessage(reason);
   const offer = { choose_junior: 'junior', choose_student_youth: 'studentYouth' }[reason] || null;
 
+  // Logged in, the create form and its message are hidden. Another plan would not help:
+  // someone aged 18 or over has to buy it.
+  if (isUserAuthenticated() && (offer || reason === 'buyer_under_18')) {
+    const age = ageInYears(loggedInBuyerBirthDate(), getTodayLocalDateString());
+    showCartNotice(t('form.membershipAge.loggedInUnder18')
+      .replaceAll('{plan}', age != null && age < 16 ? 'Junior' : 'Student & Youth'));
+    setCheckoutLoadingState(false);
+    state.checkoutInProgress = false;
+    updateFAQVisibility();
+    return true;
+  }
+
   if (surface === 'saveAccount' || offer) {
     showSaveAccountMessage(message, 'error');
     setPlanSwitchOffer(offer);
@@ -24589,6 +24767,9 @@ function orderEchoesOtherPayer(order) {
 async function retargetStoredOrder(memberId, memberKeyValue) {
   if (!state.orderId || memberId == null || Number(memberId) === PENDING_MEMBER_ID) return false;
   const orderId = state.orderId;
+  // The attached subscription names its own subscriber, which this update does not move.
+  // Callers start a new order when this returns false.
+  if (state.subscriptionAttachedOrderId === orderId) return false;
   try {
     const updated = await orderAPI.updateOrder(orderId, buildOrderIdentity({
       payerId: Number(state.customerId),
@@ -24954,7 +25135,21 @@ function getRetryDelayFromError(error, defaultMs = 120000) {
   return defaultMs;
 }
 
+let checkoutStarting = false;
+
+/** Several awaits run before checkoutInProgress is set, so a second click is stopped here. */
 async function handleCheckout() {
+  if (checkoutStarting) return;
+  checkoutStarting = true;
+  hideCartNotice();
+  try {
+    await runCheckout();
+  } finally {
+    checkoutStarting = false;
+  }
+}
+
+async function runCheckout() {
   // Prevent multiple simultaneous checkout attempts
   if (state.checkoutInProgress) {
     console.log('[checkout] Checkout already in progress, ignoring duplicate request');
@@ -25066,6 +25261,7 @@ async function handleCheckout() {
   // Age gate before checkout is marked in progress, so a block never creates
   // a customer, never calls ensureOrderCreated, and does not emit begin_checkout.
   await loadBusinessUnitSignupSettings(state.selectedBusinessUnit);
+  await ensureBuyerBirthDate();
   if (blockMembershipAgeGate('checkout')) {
     return;
   }

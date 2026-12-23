@@ -7410,6 +7410,21 @@ body.blackweek-flow .bw-cart-note {
     color: white;
 }
 
+.cart-notice {
+    margin: 0 0 16px;
+    padding: 12px 16px;
+    border: 1px solid #EF4444;
+    border-radius: 8px;
+    background: rgba(239, 68, 68, 0.12);
+    color: #fff;
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+}
+
+.cart-notice[hidden] {
+    display: none;
+}
+
 .payer-age-notice {
     margin-top: 12px;
     padding: 16px;

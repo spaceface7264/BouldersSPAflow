@@ -26,11 +26,10 @@ export function classifyIdentityCheck({ emailMatch, phoneMatch, unavailable }) {
   return 'create';
 }
 
+// Not the descriptions: an adult membership may mention the junior one.
 function productText(product) {
   const parts = [
     product?.name,
-    product?.externalDescription,
-    product?.description,
     ...(product?.productLabels ?? []).map((label) => label?.name),
   ];
   return parts.filter(Boolean).join(' ');

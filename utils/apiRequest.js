@@ -3,7 +3,8 @@ const normalizePath = (path = '') => (path.startsWith('/') ? path : `/${path}`);
 export function buildApiUrl({ baseUrl = '', useProxy = false, path = '' } = {}) {
   const normalizedPath = normalizePath(path);
   if (useProxy) {
-    return `${baseUrl}?path=${normalizedPath}`;
+    // An unescaped & would end the path parameter and drop the rest of the query.
+    return `${baseUrl}?path=${normalizedPath.replaceAll('&', '%26')}`;
   }
   return `${baseUrl}${normalizedPath}`;
 }

@@ -30,6 +30,7 @@ test('productKind treats youth and ungdom as student/youth, not junior', () => {
   assert.equal(productKind({ id: 135, name: 'Student Youth' }), 'studentYouth');
   assert.equal(productKind({ id: 10, productLabels: [{ name: 'Ungdom' }] }), 'studentYouth');
   assert.equal(productKind({ id: 134, name: 'Medlemskab' }), 'adult');
+  assert.equal(productKind({ id: 134, name: 'Medlemskab', description: 'Se også Junior', externalDescription: 'Student' }), 'adult');
 });
 
 test('membership age routes', () => {

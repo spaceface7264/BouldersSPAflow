@@ -16,6 +16,9 @@ const ALLOWED_ORIGINS = [
   'http://localhost:4173',
 ];
 
+// Only this project's previews, not every site on pages.dev.
+const OWN_PREVIEW_ORIGIN = /^https:\/\/([a-z0-9-]+\.)?bouldersspaflow(-preview)?\.pages\.dev$/;
+
 const DEFAULT_BRP_API_BASE = 'https://boulders.brpsystems.com/apiserver';
 
 interface Env {
@@ -26,7 +29,7 @@ interface Env {
 function validateOrigin(origin: string | null): string | null {
   if (!origin) return null;
   if (ALLOWED_ORIGINS.includes(origin)) return origin;
-  if (origin.endsWith('.pages.dev')) return origin;
+  if (OWN_PREVIEW_ORIGIN.test(origin)) return origin;
   return null;
 }
 
